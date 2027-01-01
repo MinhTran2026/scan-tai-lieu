@@ -49,13 +49,15 @@
     /** độ rõ của một cạnh: có mép chạy dọc theo, và hai bên khác màu nhau */
     function side(p, q, ix, iy) {
       const len = Math.hypot(q[0] - p[0], q[1] - p[1]); let nx = -(q[1] - p[1]) / len, ny = (q[0] - p[0]) / len; if (ix * nx + iy * ny < 0) { nx = -nx; ny = -ny; }
-      let hit = 0, diff = 0, m = 0; const N = 50;
+      let hit = 0, diff = 0, m = 0, rule = 0, seen = 0; const N = 50, lum = (i) => (ch[0][i] + ch[1][i] + ch[2][i]) / 3;
       for (let k = 2; k < N - 1; k++) {
         const x = p[0] + (q[0] - p[0]) * k / N, y = p[1] + (q[1] - p[1]) * k / N; m++; let g = 0; for (let o = -2; o <= 2; o++) { const X = Math.round(x + nx * o), Y = Math.round(y + ny * o); if (X > 0 && Y > 0 && X < w - 1 && Y < h - 1) g = Math.max(g, mag[Y * w + X] * Math.abs(Math.cos(ang[Y * w + X]) * nx + Math.sin(ang[Y * w + X]) * ny)); }
         if (g > thr * .6) hit++;
         const a = px(x + nx * 5, y + ny * 5), b = px(x - nx * 5, y - ny * 5); if (a < 0 || b < 0) continue; let s = 0; for (const c of ch) s = Math.max(s, Math.abs(c[a] - c[b])); const br = ch[0][a] + ch[1][a] + ch[2][a] > ch[0][b] + ch[1][b] + ch[2][b]; diff += Math.min(1, s / (weak ? 10 : 32)) * (br ? 1 : .7);
+        // nét in: ở giữa sẫm hẳn, hai bên lại cùng màu
+        let lo = 255; for (let o = -3; o <= 3; o++) { const i = px(x + nx * o, y + ny * o); if (i >= 0) lo = Math.min(lo, lum(i)); } const la = lum(a), lb = lum(b); seen++; if (Math.min(la, lb) - lo > 18 && Math.abs(la - lb) < 22) rule++;
       }
-      return hit / m * .6 + diff / m * .4;
+      return (hit / m * .6 + diff / m * .4) * (seen && rule / seen > .45 ? .45 : 1);
     }
     /** giấy đặt chồng lên tờ khác màu: cạnh nào còn dính viền khác màu thì co vào mép trong */
     function tighten(q) {
@@ -68,9 +70,9 @@
           if (L.edge) continue; const A = cross(L, S1), B = cross(L, S2); if (!A || !B) continue; const da = ((A[0] - a[0]) * (a2[0] - a[0]) + (A[1] - a[1]) * (a2[1] - a[1])) / Math.hypot(a2[0] - a[0], a2[1] - a[1]), db = ((B[0] - b[0]) * (b2[0] - b[0]) + (B[1] - b[1]) * (b2[1] - b[1])) / Math.hypot(b2[0] - b[0], b2[1] - b[1]);
           if (Math.min(da, db) < -2 || Math.max(da, db) < 4 || Math.max(da, db) > dep * .13) continue;
           const d = [[0, 1], [-1, 0], [0, -1], [1, 0]][e], v = side(A, B, d[0], d[1]); if (v < .6) continue;
-          const st = [], inn = [], deep = []; for (let k = 3; k < 38; k++) { const t = k / 40, o = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], m = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t], g = Math.hypot(m[0] - o[0], m[1] - o[1]); if (g >= 4) for (const z of [.35, .5, .65]) st.push([o[0] + (m[0] - o[0]) * z, o[1] + (m[1] - o[1]) * z]); inn.push([m[0] + d[0] * 5, m[1] + d[1] * 5]); for (const z of [.18, .24, .3]) deep.push(e === 0 ? bil(t, z) : e === 2 ? bil(t, 1 - z) : e === 1 ? bil(1 - z, t) : bil(z, t)); }
+          const st = [], inn = [], out = [], deep = []; for (let k = 3; k < 38; k++) { const t = k / 40, o = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], m = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t], g = Math.hypot(m[0] - o[0], m[1] - o[1]); if (g >= 4) for (const z of [.35, .5, .65]) st.push([o[0] + (m[0] - o[0]) * z, o[1] + (m[1] - o[1]) * z]); inn.push([m[0] + d[0] * 5, m[1] + d[1] * 5]); if (g >= 6) out.push([m[0] - d[0] * 4, m[1] - d[1] * 4]); for (const z of [.18, .24, .3]) deep.push(e === 0 ? bil(t, z) : e === 2 ? bil(t, 1 - z) : e === 1 ? bil(1 - z, t) : bil(z, t)); }
           const cs = st.length > 20 && tone(st), ci = tone(inn), cd = tone(deep); if (!cs || !ci || !cd) continue;
-          const x = far(cs, cd); if (x < 14 || far(ci, cd) > x * .5) continue; if (!pick || v > pick.v) pick = { v, A, B };
+          const x = far(cs, cd); const co = tone(out); if (x < 14 || far(ci, cd) > x * .5 || !co || far(co, ci) < Math.max(12, x * .5)) continue; if (!pick || v > pick.v) pick = { v, A, B };
         }
         if (pick) { q[e] = pick.A; q[(e + 1) % 4] = pick.B; }
       }
