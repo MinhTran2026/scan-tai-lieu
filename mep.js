@@ -1,7 +1,9 @@
 // Tìm 4 góc tờ giấy trong ảnh chụp và kéo thẳng về hình chữ nhật. JS thuần, chạy được trong worker và node.
 (function (G) {
   /** d: RGBA, w x h (nên thu về khoảng 400 điểm). Trả về {quad:[[x,y] x4] trái-trên, phải-trên, phải-dưới, trái-dưới, tỉ lệ 0..1, score} ; không chắc thì quad = null */
-  function detect(d, w, h) {
+  function detect(d, w, h, card) { const a = find(d, w, h, 0, card); if (a.quad) return a; const b = find(d, w, h, 1, card); if (b.quad || card) return b.quad ? b : a; const c = find(d, w, h, 0, 1); return c.quad && c.score >= .8 ? c : a; }
+  /** weak = 1: lượt hai, nhận cả mép mờ (giấy trắng trên bàn sáng) */
+  function find(d, w, h, weak, card) {
     const n = w * h, ch = [0, 1, 2].map((c) => { const a = new Float32Array(n); for (let i = 0; i < n; i++) a[i] = d[i * 4 + c]; return blur(blur(a, w, h), w, h); });
     const mag = new Float32Array(n), ang = new Float32Array(n);
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
@@ -9,11 +11,11 @@
       for (const a of ch) { const gx = a[i + 1] - a[i - 1] + .5 * (a[i + 1 - w] - a[i - 1 - w] + a[i + 1 + w] - a[i - 1 + w]), gy = a[i + w] - a[i - w] + .5 * (a[i + w - 1] - a[i - w - 1] + a[i + w + 1] - a[i - w + 1]), m = gx * gx + gy * gy; if (m > best) { best = m; bx = gx; by = gy; } }
       mag[i] = Math.sqrt(best); ang[i] = Math.atan2(by, bx);
     }
-    const thr = Math.max(9, quant(mag, .88)), T = 180, R = Math.ceil(Math.hypot(w, h)), cos = [], sin = []; for (let t = 0; t < T; t++) { cos.push(Math.cos(t * Math.PI / T)); sin.push(Math.sin(t * Math.PI / T)); }
+    const thr = weak ? Math.max(3.5, Math.min(9, quant(mag, .7))) : Math.max(9, quant(mag, .88)), T = 180, R = Math.ceil(Math.hypot(w, h)), cos = [], sin = []; for (let t = 0; t < T; t++) { cos.push(Math.cos(t * Math.PI / T)); sin.push(Math.sin(t * Math.PI / T)); }
     const acc = new Float32Array(T * (2 * R + 1));
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
       const i = y * w + x; if (mag[i] < thr) continue; const a = ang[i], ax = Math.round(Math.cos(a)), ay = Math.round(Math.sin(a)); if (mag[i] < mag[i + ax + ay * w] || mag[i] < mag[i - ax - ay * w]) continue; // chỉ giữ đỉnh của mép
-      const t0 = Math.round(a * T / Math.PI), v = Math.min(3, mag[i] / thr);
+      const t0 = Math.round(a * T / Math.PI), v = weak ? 1 : Math.min(3, mag[i] / thr);
       for (let k = -4; k <= 4; k++) { const t = ((t0 + k) % T + T) % T; acc[t * (2 * R + 1) + Math.round(x * cos[t] + y * sin[t]) + R] += v; }
     }
     // lấy lần lượt các đường mạnh nhất, tách nhóm gần ngang / gần dọc
@@ -27,35 +29,45 @@
     }
     // mép ảnh: dùng khi giấy tràn khung
     H.push({ a: 0, b: 1, c: -1, edge: 1 }, { a: 0, b: 1, c: -(h - 2), edge: 1 }); V.push({ a: 1, b: 0, c: -1, edge: 1 }, { a: 1, b: 0, c: -(w - 2), edge: 1 });
-    const all = []; let top = 0;
+    const all = [], memo = new Map(); let top = 0;
+    const sd = (key, p, q, nx, ny) => { let v = memo.get(key); if (v === undefined) memo.set(key, v = side(p, q, nx, ny)); return v; };
     for (let i = 0; i < H.length; i++) for (let j = 0; j < H.length; j++) {
-      if (i === j || at(H[i], w / 2, 1) >= at(H[j], w / 2, 1) - h * .2) continue;
+      if (i === j || at(H[i], w / 2, 1) >= at(H[j], w / 2, 1) - h * (card ? .12 : .2)) continue;
       for (let k = 0; k < V.length; k++) for (let l = 0; l < V.length; l++) {
-        if (k === l || at(V[k], h / 2, 0) >= at(V[l], h / 2, 0) - w * .2) continue;
+        if (k === l || at(V[k], h / 2, 0) >= at(V[l], h / 2, 0) - w * (card ? .12 : .2)) continue;
         if (H[i].edge && H[j].edge && V[k].edge && V[l].edge) continue;
         const q = [cross(H[i], V[k]), cross(H[i], V[l]), cross(H[j], V[l]), cross(H[j], V[k])]; if (q.some((p) => !p || p[0] < -w * .04 || p[0] > w * 1.04 || p[1] < -h * .04 || p[1] > h * 1.04)) continue;
-        const A = area(q) / n; if (A < .1 || !square(q)) continue;
-        const L = [H[i], V[l], H[j], V[k]]; let s = 0, low = 1; for (let e = 0; e < 4; e++) { const v = L[e].edge ? .42 : side(q[e], q[(e + 1) % 4], q); s += v; low = Math.min(low, v); }
-        const sc = (s / 4 * .7 + low * .3) * (.62 + .38 * Math.sqrt(Math.min(1, A / .7))); if (sc >= .5) all.push({ quad: q, score: sc }); top = Math.max(top, sc);
+        const A = area(q) / n; if (A < (card ? .05 : .1) || !square(q)) continue;
+        if (card) { const a = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) + Math.hypot(q[2][0] - q[3][0], q[2][1] - q[3][1]), b = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]) + Math.hypot(q[2][0] - q[1][0], q[2][1] - q[1][1]), t = Math.max(a, b) / Math.min(a, b); if (t < 1.35 || t > 1.95) continue; } // thẻ, danh thiếp: dài gấp 1,4–1,9 lần rộng
+        let s = 0, low = 1; for (let e = 0; e < 4; e++) {
+          const v = [H[i], V[l], H[j], V[k]][e].edge ? .42 : e === 0 ? sd(i * 1e4 + k * 100 + l, q[0], q[1], 0, 1) : e === 2 ? sd(1e6 + j * 1e4 + k * 100 + l, q[3], q[2], 0, -1) : e === 1 ? sd(2e6 + l * 1e4 + i * 100 + j, q[1], q[2], -1, 0) : sd(3e6 + k * 1e4 + i * 100 + j, q[0], q[3], 1, 0);
+          s += v; low = Math.min(low, v);
+        }
+        const sc = (s / 4 * .7 + low * .3) * (card ? .8 + .2 * Math.sqrt(Math.min(1, A / .3)) : .62 + .38 * Math.sqrt(Math.min(1, A / .7))); if (sc >= .5) all.push({ quad: q, score: sc }); top = Math.max(top, sc);
       }
     }
     /** độ rõ của một cạnh: có mép chạy dọc theo, và hai bên khác màu nhau */
-    function side(p, q, all) {
-      const cx = (all[0][0] + all[1][0] + all[2][0] + all[3][0]) / 4, cy = (all[0][1] + all[1][1] + all[2][1] + all[3][1]) / 4, len = Math.hypot(q[0] - p[0], q[1] - p[1]); let nx = -(q[1] - p[1]) / len, ny = (q[0] - p[0]) / len; if ((cx - p[0]) * nx + (cy - p[1]) * ny < 0) { nx = -nx; ny = -ny; }
+    function side(p, q, ix, iy) {
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]); let nx = -(q[1] - p[1]) / len, ny = (q[0] - p[0]) / len; if (ix * nx + iy * ny < 0) { nx = -nx; ny = -ny; }
       let hit = 0, diff = 0, m = 0; const N = 50;
       for (let k = 2; k < N - 1; k++) {
         const x = p[0] + (q[0] - p[0]) * k / N, y = p[1] + (q[1] - p[1]) * k / N; m++; let g = 0; for (let o = -2; o <= 2; o++) { const X = Math.round(x + nx * o), Y = Math.round(y + ny * o); if (X > 0 && Y > 0 && X < w - 1 && Y < h - 1) g = Math.max(g, mag[Y * w + X] * Math.abs(Math.cos(ang[Y * w + X]) * nx + Math.sin(ang[Y * w + X]) * ny)); }
         if (g > thr * .6) hit++;
-        const a = px(x + nx * 5, y + ny * 5), b = px(x - nx * 5, y - ny * 5); if (a < 0 || b < 0) continue; let s = 0; for (const c of ch) s = Math.max(s, Math.abs(c[a] - c[b])); const br = ch[0][a] + ch[1][a] + ch[2][a] > ch[0][b] + ch[1][b] + ch[2][b]; diff += Math.min(1, s / 32) * (br ? 1 : .7);
+        const a = px(x + nx * 5, y + ny * 5), b = px(x - nx * 5, y - ny * 5); if (a < 0 || b < 0) continue; let s = 0; for (const c of ch) s = Math.max(s, Math.abs(c[a] - c[b])); const br = ch[0][a] + ch[1][a] + ch[2][a] > ch[0][b] + ch[1][b] + ch[2][b]; diff += Math.min(1, s / (weak ? 10 : 32)) * (br ? 1 : .7);
       }
       return hit / m * .6 + diff / m * .4;
     }
     function px(x, y) { x = Math.round(x); y = Math.round(y); return x < 0 || y < 0 || x >= w || y >= h ? -1 : y * w + x; }
     // ngoài khung cùng màu với trong khung thì đó là khung bảng trên tờ giấy lấp kín ảnh, không phải mép giấy
-    all.sort((a, b) => b.score - a.score); const best = all.slice(0, 60).find((c) => differ(c.quad)); if (!best) return { quad: null, score: top };
+    all.sort((a, b) => b.score - a.score); const best = all.slice(0, 60).find((c) => card || differ(c.quad)); if (!best) return { quad: null, score: top };
     function differ(q) {
       const I = [[], [], []], O = [[], [], []]; for (let y = 2; y < h; y += 4) for (let x = 2; x < w; x += 4) { let s = 0; for (let e = 0; e < 4; e++) { const a = q[e], b = q[(e + 1) % 4]; if ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) > 0) s++; } const T = s === 4 ? I : O; for (let c = 0; c < 3; c++) T[c].push(ch[c][y * w + x]); }
-      if (O[0].length < 40) return true; const md = (v) => v.sort((a, b) => a - b)[v.length * .75 | 0]; return Math.max(...I.map((v, c) => Math.abs(md(v) - md(O[c])))) > 30;
+      if (O[0].length < 40) return true; const md = (v) => v.sort((a, b) => a - b)[v.length * .75 | 0]; return Math.max(...I.map((v, c) => Math.abs(md(v) - md(O[c])))) > 30 || weak && !inkOut(q);
+    }
+    /** nền sáng cùng màu giấy: chỉ nhận khi ngoài khung sạch, không có chữ hay đường kẻ */
+    function inkOut(q) {
+      let n = 0, m = 0; for (let y = 3; y < h - 3; y += 2) for (let x = 3; x < w - 3; x += 2) { let o = 0; for (let e = 0; e < 4; e++) { const a = q[e], b = q[(e + 1) % 4], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / L < -7) o = 1; } if (o) { n++; if (mag[y * w + x] > 45) m++; } }
+      return m > n * .012;
     }
     return { quad: best.quad.map((p) => [clamp(p[0] / w), clamp(p[1] / h)]), score: best.score };
   }
