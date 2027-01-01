@@ -7,7 +7,7 @@ addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); inst = e; i
 addEventListener("appinstalled", () => { inst = null; if (docs && view === "home" && !running) draw(); });
 const moi = () => { const t = TRONG ? `Bạn đang mở link bên trong app khác. Bấm dấu ⋯ hoặc ⋮ ở góc màn hình, chọn mở bằng ${AND ? "Chrome" : "Safari"}, rồi cài từ đó.` : !AND ? "Trong Safari: bấm nút Chia sẻ → Thêm vào MH chính, rồi mở app từ đó. Tài liệu scan ở Safari không tự chuyển sang app." : inst ? "Mở nhanh như app, không cần tệp APK." : "Trong Chrome: bấm ⋮ ở góc trên → Cài đặt ứng dụng hoặc Thêm vào màn hình chính.";
   return `<div class="card"><div><b>${TRONG ? "Mở bằng trình duyệt để cài" : "Cài lên màn hình chính"}</b><span class="sub">${t}</span>${inst && !TRONG ? `<div class="chips" style="padding:8px 0 0">${chip("cai", "Cài đặt", true)}</div>` : ""}</div></div>`; };
-const VER = "0.3.16w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
+const VER = "0.4.0w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
 /* chỉ ở bản thử: cuối trang ghi thêm bản quét, bản xuất, loại máy, giờ xuất để dò lỗi. Bỏ khi phát hành */
 const THU = true;
 let may = (() => { const u = navigator.userAgent, a = /Android ([\d.]+); ([^;)]+)/.exec(u), i = /Version\/([\d.]+)/.exec(u) || /OS (\d+[_\d]*) like Mac/.exec(u); return a ? "Android " + a[1] + (a[2].trim() === "K" ? "" : " " + a[2].replace(/ Build.*/, "").trim()) : /iPhone|iPad|Macintosh/.test(u) ? ((/iPad/.test(u) || /Macintosh/.test(u) && navigator.maxTouchPoints > 1) && Math.min(screen.width, screen.height) >= 600 ? "iPad" : /iPhone|iPad/.test(u) || navigator.maxTouchPoints > 1 ? "iPhone" : "Mac") + (i ? " " + i[1].replace(/_/g, ".") : "") : AND ? "Android" : "máy tính"; })();
@@ -34,12 +34,12 @@ const getImg = async (k) => { const b = await tx("anh", "readonly", (s) => s.get
 const delImg = async (ks) => { ks = ks.filter(Boolean); for (const k of ks) { if (urls[k]) { URL.revokeObjectURL(urls[k]); delete urls[k]; } } if (ks.length) await tx("anh", "readwrite", (s) => { ks.forEach((k) => s.delete(k)); }); };
 const saveDoc = async (d) => { await tx("doc", "readwrite", (s) => s.put(d)); const i = docs.findIndex((x) => x.id === d.id); if (i < 0) docs.unshift(d); else docs[i] = d; if (cur && cur.id === d.id) cur = d; };
 const urls = {}, url = async (k) => urls[k] || (urls[k] = URL.createObjectURL(await getImg(k)));
-const filesOf = (ps) => [...new Set(ps.flatMap((p) => [p.src, p.out, ...(p.parts || [])]))];
+const filesOf = (ps) => [...new Set(ps.flatMap((p) => [p.src, p.out, p.nen, ...(p.parts || [])].filter(Boolean)))];
 
 // ---------- xử lý ảnh trong worker ----------
 let W, seq = 0; const wait = {};
 const job = (cmd, m, tr = []) => new Promise((ok, no) => {
-  if (!W) { W = new Worker("worker.js?v=16"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
+  if (!W) { W = new Worker("worker.js?v=17"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
   const id = ++seq; wait[id] = { ok, no }; W.postMessage({ id, cmd, m }, tr);
 });
 const load = (blob) => new Promise((ok, no) => { const u = URL.createObjectURL(blob), i = new Image(); i.onload = () => { ok(i); setTimeout(() => URL.revokeObjectURL(u), 3000); }; i.onerror = () => { URL.revokeObjectURL(u); no(new Error("Không đọc được ảnh này")); }; i.src = u; });
@@ -79,6 +79,7 @@ async function watch(s) {
   while (cam === s && view === "cam") {
     const v = $("#vid"); let q = null;
     if (v && v.videoWidth && !running && !document.hidden) {
+      if (job1.ky) { frame(); await new Promise((ok) => setTimeout(ok, 250)); continue; }
       const k = 340 / Math.max(v.videoWidth, v.videoHeight); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k); const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(v, 0, 0, c.width, c.height); const d = g.getImageData(0, 0, c.width, c.height);
       try { q = (await job("tim", { buf: d.data.buffer, w: c.width, h: c.height, card: !!job1.card }, [d.data.buffer])).quad; } catch (e) { q = null; }
       if (cam !== s || view !== "cam") return;
@@ -92,7 +93,8 @@ function frame() {
   const v = $("#vid"), o = $("#khung"); if (!v || !o) return; const r = o.getBoundingClientRect(), dpr = Math.min(3, devicePixelRatio || 1); o.width = r.width * dpr; o.height = r.height * dpr; const g = o.getContext("2d"); g.scale(dpr, dpr);
   const k = Math.min(r.width / v.videoWidth, r.height / v.videoHeight), w = v.videoWidth * k, h = v.videoHeight * k, x = (r.width - w) / 2, y = (r.height - h) / 2;
   if (live) { g.beginPath(); live.forEach((p, i) => g[i ? "lineTo" : "moveTo"](x + p[0] * w, y + p[1] * h)); g.closePath(); g.fillStyle = "#2dd4bf38"; g.fill(); g.strokeStyle = "#2dd4bf"; g.lineWidth = 3.5; g.lineJoin = "round"; g.stroke(); }
-  const t = $("#nhac"); if (t) t.textContent = live ? "Đã thấy mép, bấm nút tròn để chụp" : job1.card ? "Đưa thẻ vào giữa khung hình" : "Đưa cả tờ giấy vào khung hình";
+  if (job1.ky) { const [a, , b] = KHUNGKY, r0 = [x + a[0] * w, y + a[1] * h, (b[0] - a[0]) * w, (b[1] - a[1]) * h]; g.beginPath(); g.rect(0, 0, r.width, r.height); g.rect(...r0); g.fillStyle = "#0006"; g.fill("evenodd"); g.setLineDash([10, 7]); g.strokeStyle = "#2dd4bf"; g.lineWidth = 3; g.strokeRect(...r0); }
+  const t = $("#nhac"); if (t) t.textContent = job1.ky ? "Đưa chữ ký vào khung, giấy trắng là đẹp nhất" : live ? "Đã thấy mép, bấm nút tròn để chụp" : job1.card ? "Đưa thẻ vào giữa khung hình" : "Đưa cả tờ giấy vào khung hình";
 }
 /** độ nét: mép chữ dốc hay thoải, đo riêng ngang và dọc rồi lấy chiều kém hơn (rung tay chỉ làm nhoè một chiều) */
 function crisp(c, q) {
@@ -105,26 +107,27 @@ function crisp(c, q) {
   return { rank: Math.min(p[0], p[1]), net: Math.min(p[2], p[3]) < 30 ? 1 : Math.min(p[0] / p[2], p[1] / p[3]) }; // gần như không có chữ thì không đánh giá
 }
 /** bấm một lần, lấy nhiều khung hình trong khoảng nửa giây rồi giữ khung nét nhất */
-const snap = () => { const v = $("#vid"); if (!v || !v.videoWidth) return; const q = live; run("Giữ yên máy…", async () => {
+const snap = () => { const v = $("#vid"); if (!v || !v.videoWidth) return; const q = job1.ky ? KHUNGKY : live; run("Giữ yên máy…", async () => {
   const mk = () => { const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d", { willReadFrequently: true }); return c; }; let a = mk(), b = mk(), top = null; const t0 = performance.now();
   for (let i = 0; i < 7 && (i < 3 || performance.now() - t0 < 900); i++) { await new Promise((ok) => setTimeout(ok, i ? 50 : 120)); if (!cam) break; b.getContext("2d").drawImage(v, 0, 0); const s = crisp(b, q); if (!top || s.rank > top.rank) { top = s; [a, b] = [b, a]; } }
-  b.width = b.height = 1; if (!top) throw new Error("Máy ảnh vừa bị ngắt, bạn chụp lại nhé."); busy("Đang tìm mép giấy…");
-  job1.cv = a; job1.shake = top.net < NET; job1.net = top.net; await seek(); if (!job1.found && q) { job1.found = true; job1.quad = q.map((p) => [...p]); } job1.live = true; view = "crop";
+  b.width = b.height = 1; if (!top) throw new Error("Máy ảnh vừa bị ngắt, bạn chụp lại nhé."); if (!job1.ky) busy("Đang tìm mép giấy…");
+  job1.cv = a; job1.cam = true; job1.shake = top.net < NET; job1.net = top.net; await seek(); if (!job1.found && q) { job1.found = true; job1.quad = q.map((p) => [...p]); } job1.live = true; view = "crop";
 }); };
-const NET = .42;
+const NET = .42, KHUNGKY = [[.05, .34], [.95, .34], [.95, .66], [.05, .66]];
 document.addEventListener("visibilitychange", () => { if (document.hidden) { if (cam && view === "cam") closeCam(); } else if (view === "cam" && !cam && !camErr) openCam(); });
 
-for (const q of ["#chup", "#chon"]) $(q).onchange = (e) => { const f = [...e.target.files]; if (!f.length || !job1) return; job1.files.push(...f); nextShot(); };
+for (const q of ["#chup", "#chon"]) $(q).onchange = (e) => { const f = [...e.target.files]; if (!f.length) return; if (view === "ky") return kyNen(f[0]); if (!job1) return; if (job1.ky) f.length = 1; job1.files.push(...f); nextShot(); };
 /* ảnh không mở được thì bỏ qua ảnh đó, làm tiếp ảnh sau; hết ảnh thì về tài liệu, không kẹt ở màn hình cũ */
 const nextShot = () => run("Đang tìm mép giấy…", async () => {
   let c = null, bad = 0; while (!c && job1.files.length) { try { c = paint(await load(job1.files.shift()), MAXSRC); } catch (e) { bad++; } }
   if (!c) { leave(); throw new Error("Không đọc được ảnh này"); }
   if (bad) { busy(""); await ask("Bỏ qua " + bad + " ảnh", "Máy không mở được ảnh đó, app làm tiếp các ảnh còn lại."); busy("Đang tìm mép giấy…"); }
-  job1.cv = c; job1.live = job1.shake = false; await seek(); view = "crop";
+  job1.cv = c; job1.live = job1.shake = job1.cam = false; await seek(); view = "crop";
 });
-async function seek() { const s = data(paint(job1.cv, 400)), r = await job("tim", { ...s, card: !!job1.card }, [s.buf]); job1.found = !!r.quad; job1.quad = r.quad || [[.02, .02], [.98, .02], [.98, .98], [.02, .98]]; }
+async function seek() { if (job1.ky) { job1.found = true; job1.quad = (job1.cam ? KHUNGKY : [[.02, .02], [.98, .02], [.98, .98], [.02, .98]]).map((p) => [...p]); return; } const s = data(paint(job1.cv, 400)), r = await job("tim", { ...s, card: !!job1.card }, [s.buf]); job1.found = !!r.quad; job1.quad = r.quad || [[.02, .02], [.98, .02], [.98, .98], [.02, .98]]; }
 const accept = () => run("Đang cắt và làm rõ…", async () => {
-  const j = job1, c = j.cv, d = c.getContext("2d").getImageData(0, 0, c.width, c.height), w = await job("cat", { buf: d.data.buffer, w: c.width, h: c.height, quad: j.quad, max: MAX }, [d.data.buffer]);
+  const j = job1, c = j.cv, d = c.getContext("2d").getImageData(0, 0, c.width, c.height), w = await job("cat", { buf: d.data.buffer, w: c.width, h: c.height, quad: j.quad, max: j.ky ? 2000 : MAX }, [d.data.buffer]);
+  if (j.ky) return kyMoi(w, c);
   const src = await putImg(await jpegOf(w, .92)); c.width = c.height = 1; const at = Date.now(), name = (k) => { const t = new Date(at); return `${k} ${day(at)} ${two(t.getHours())}h${two(t.getMinutes())}`; };
   if (j.card) {
     j.card.push(src); let doc = j.into, old = null;
@@ -143,6 +146,40 @@ const accept = () => run("Đang cắt và làm rõ…", async () => {
 }).then(() => { if (view === "wait") nextShot(); });
 const change = (mode, rot, flat) => run("Đang xử lý…", async () => { const at = sel, old = cur.pages[at], o = mode === "goc" && !rot && !flat ? old.src : await putImg(await render(old.src, mode, rot, flat)); await saveDoc({ ...cur, pages: cur.pages.map((p, i) => i === at ? { ...p, out: o, mode, rot, flat, v: VER } : p) }); if (old.out !== old.src && old.out !== o) await delImg([old.out]); });
 const allSame = () => run("Đang xử lý…", async () => { const mode = cur.pages[sel].mode; for (let i = 0; i < cur.pages.length; i++) { const p = cur.pages[i]; if (p.mode === mode || p.parts && mode === "xoabong") continue; busy(`Đang xử lý trang ${i + 1}/${cur.pages.length}…`); const o = await putImg(await render(p.src, mode, p.rot, !!p.flat)); await saveDoc({ ...cur, pages: cur.pages.map((q, k) => k === i ? { ...q, out: o, mode, v: VER } : q) }); if (p.out !== p.src) await delImg([p.out]); } });
+
+// ---------- chữ ký: tách nét khỏi giấy, đổi nền, màu mực, độ đậm, cỡ ----------
+const NENKY = [["", "Trong suốt"], ["#ffffff", "Trắng"], ["anh", "Chọn ảnh…"], ["#fff6dc", "Kem"], ["#dcebfd", "Xanh nhạt"], ["#fde4e7", "Hồng nhạt"]], MUCKY = [[0, "Màu gốc"], [0x111111, "Đen"], [0x1434a4, "Xanh"], [0xc8102e, "Đỏ"]], NETKY = [[-1, "Mảnh"], [0, "Vừa"], [1, "Đậm"], [2, "Rất đậm"]];
+const kyCo = (z) => Math.max(.2, Math.min(4, z));
+const toPng = (r) => new Promise((ok, no) => { const c = r.buf ? document.createElement("canvas") : r; if (r.buf) { c.width = r.w; c.height = r.h; c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(r.buf), r.w, r.h), 0, 0); } c.toBlob((b) => { c.width = c.height = 1; b ? ok(b) : no(new Error("Không ghi được ảnh")); }, "image/png"); });
+/* đọc lỗi thì vẫn ở màn hình chỉnh khung, ảnh vừa chụp không mất */
+async function kyMoi(w, c) {
+  busy("Đang tách chữ ký…"); const anh = { buf: w.buf.slice(0), w: w.w, h: w.h }, o = await job("ky", { ...w, ink: 0, dam: 0 }, [w.buf]), out_ = await putImg(await toPng(o)), src = await putImg(await jpegOf(anh, .95)), at = Date.now(), t = new Date(at);
+  const d = { id: newId(), name: `Chữ ký ${day(at)} ${two(t.getHours())}h${two(t.getMinutes())}`, at, pages: [{ src, out: out_, mode: "goc", rot: 0, v: VER }], ky: { ink: 0, dam: 0, bg: "", z: 1, x: .5, y: .5 } }; await saveDoc(d); c.width = c.height = 1; job1 = null; cur = d; sel = 0; ready = null; view = "ky";
+}
+const kyDat = (p) => { ready = null; const d = { ...cur, ky: { ...cur.ky, ...p } }; cur = d; draw(); saveDoc(d).catch((e) => ask("Chưa lưu được", e.message)); };
+const kyLoc = (p) => run("Đang làm nét…", async () => { const k = { ...cur.ky, ...p }, g = cur.pages[0], m = data(paint(await load(await getImg(g.src)), 2000)), o = await putImg(await toPng(await job("ky", { ...m, ink: k.ink, dam: k.dam }, [m.buf]))); await saveDoc({ ...cur, ky: k, pages: [{ ...g, out: o, v: VER }] }); ready = null; await delImg([g.out]); });
+const kyNen = (f) => run("Đang mở ảnh…", async () => { const b = await toJpeg(paint(await load(f), 2400), .9), k = await putImg(b), g = cur.pages[0]; await saveDoc({ ...cur, ky: { ...cur.ky, bg: "anh" }, pages: [{ ...g, nen: k }] }); ready = null; if (g.nen) await delImg([g.nen]); });
+/** vẽ khung W x H đúng như lúc xem; không nền thì để trong suốt */
+function kyKhung(g, W, H, k, net, nen) { g.imageSmoothingQuality = "high"; if (k.bg === "anh" && nen) g.drawImage(nen, 0, 0, W, H); else if (k.bg) { g.fillStyle = k.bg; g.fillRect(0, 0, W, H); } const s = Math.min(W * .7 / net.width, H * .7 / net.height) * k.z, w = net.width * s, h = net.height * s; g.drawImage(net, k.x * W - w / 2, k.y * H - h / 2, w, h); }
+const kyTai = async (d) => [await load(await getImg(d.pages[0].out)), d.ky.bg === "anh" && d.pages[0].nen ? await load(await getImg(d.pages[0].nen)) : null];
+async function kyVe() {
+  const box = $("#kynen"), cv = box.firstChild, d = cur, r = box.getBoundingClientRect(), dpr = Math.min(3, devicePixelRatio || 1); let net, nen; try { [net, nen] = await kyTai(d); } catch (e) { return ask("Không mở được chữ ký", e.message); } if (!box.isConnected) return;
+  const ti = nen ? nen.width / nen.height : 1.5, W = Math.min(r.width, r.height * ti), H = W / ti; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); cv.style.width = W + "px"; cv.style.height = H + "px"; cv.className = d.ky.bg ? "" : "caro"; const g = cv.getContext("2d"), k = { ...d.ky };
+  const show = () => { g.clearRect(0, 0, cv.width, cv.height); kyKhung(g, cv.width, cv.height, k, net, nen); const p = Math.round(k.z * 100); $("#kyp").textContent = p + "%"; $("#kyz").value = p; }, xong = () => { if (k.z !== cur.ky.z || k.x !== cur.ky.x || k.y !== cur.ky.y) kyDat({ z: k.z, x: k.x, y: k.y }); };
+  const P = new Map(); let last = null; const gom = () => { const a = [...P.values()], n = a.length; return { n, x: a.reduce((s, p) => s + p[0], 0) / n, y: a.reduce((s, p) => s + p[1], 0) / n, d: n > 1 ? Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]) : 0 }; };
+  box.onpointerdown = (e) => { P.set(e.pointerId, [e.clientX, e.clientY]); try { box.setPointerCapture(e.pointerId); } catch {} last = gom(); };
+  box.onpointermove = (e) => { if (!P.has(e.pointerId)) return; P.set(e.pointerId, [e.clientX, e.clientY]); const n = gom(); k.x = Math.max(0, Math.min(1, k.x + (n.x - last.x) / W)); k.y = Math.max(0, Math.min(1, k.y + (n.y - last.y) / H)); if (n.d && last.d) k.z = kyCo(k.z * n.d / last.d); last = n; show(); };
+  box.onpointerup = box.onpointercancel = (e) => { P.delete(e.pointerId); if (P.size) last = gom(); else xong(); };
+  const s = $("#kyz"); s.oninput = () => { k.z = s.value / 100; show(); }; s.onchange = xong; show();
+}
+/** nền trong suốt: cắt sát chữ ký; có nền: lấy cả khung */
+const kyXuat = () => run("Đang tạo ảnh…", async () => {
+  const k = cur.ky, [net, nen] = await kyTai(cur), ten = fileName(cur.name); let W = 2100, H = 1400; if (nen) { W = nen.width; H = nen.height; }
+  const c = document.createElement("canvas"); let png = !k.bg;
+  if (png) { const s = Math.min(W * .7 / net.width, H * .7 / net.height) * Math.min(k.z, 2); c.width = Math.max(1, Math.round(net.width * s)); c.height = Math.max(1, Math.round(net.height * s)); const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(net, 0, 0, c.width, c.height); }
+  else { c.width = W; c.height = H; kyKhung(c.getContext("2d"), W, H, k, net, nen); }
+  const cw = c.width, ch = c.height, b = png ? await toPng(c) : await toJpeg(c, .94); ready = [new File([b], ten + (png ? ".png" : ".jpg"), { type: b.type })]; ready.note = `${png ? "PNG nền trong suốt" : "JPG"} ${cw} × ${ch} · ${mb(b.size)}`;
+});
 
 // ---------- PDF ----------
 async function stampImg() { const T = THU ? STAMP + " · " + dau() : STAMP, c = document.createElement("canvas"), g = c.getContext("2d"), F = "48px -apple-system,system-ui,sans-serif"; g.font = F; c.width = Math.ceil(g.measureText(T).width) + 24; c.height = 66; g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, 66); g.font = F; g.fillStyle = "#6e7d7a"; g.fillText(T, 12, 49); const w = c.width; return { blob: await toJpeg(c, .9), w, h: 66 }; }
@@ -175,10 +212,12 @@ async function send() { const f = [...ready]; if (navigator.canShare && navigato
 const top_ = (t, sub, back) => `<div class="top">${back ? `<button class="back" data-a="${back}" aria-label="Quay lại">‹</button>` : ""}<div class="ti">${t}<div class="sub">${esc(sub || "")}</div></div></div>`, chip = (a, t, on) => `<button class="chip${on ? " on" : ""}" data-a="${a}">${esc(t)}</button>`, big = (a, t, c = "") => `<button class="big ${c}" data-a="${a}">${esc(t)}</button>`, im = (k) => `<img data-k="${k}" alt="">`;
 const V = {
   home() { const live = docs.filter((d) => !d.del), bin = docs.length - live.length, q = plain(find.trim()).toLowerCase(), s = q ? live.filter((d) => plain(d.name).toLowerCase().includes(q)) : live, cai = !(navigator.standalone || matchMedia("(display-mode: standalone)").matches);
-    return top_("<b>Scan Tài Liệu</b>", `Bản thử ${VER} · tài liệu chỉ nằm trên máy này`) + (live.length ? `<input class="tim" id="tim" placeholder="Tìm theo tên tài liệu" value="${esc(find)}">` : "") + `<div class="scroll">${cai ? moi() : ""}${s.map((d) => `<div class="card" data-a="open:${d.id}">${im(d.pages[0].out)}<div><b>${esc(d.name)}</b><span class="sub">${d.pages.length} trang · ${day(d.at)}</span></div><button class="x" data-a="bin:${d.id}" aria-label="Bỏ vào thùng rác">✕</button></div>`).join("") || `<p class="trong">${live.length ? "Không có tài liệu nào tên như vậy." : "Chưa có tài liệu. Bấm Chụp để bắt đầu."}</p>`}</div><div class="chips">${chip("card", "Scan thẻ 2 mặt")}${chip("pro", pro ? "Pro ✓" : "Bản Pro", pro)}${bin ? chip("trash", `Thùng rác (${bin})`) : ""}</div><div class="row">${big("lib", "Lấy ảnh có sẵn", "nhe")}${big("shoot", "Chụp")}</div>`; },
-  crop() { const c = job1.card; return top_(`<b>${c ? (c.length ? "Mặt sau" : "Mặt trước") : "Chỉnh mép giấy"}</b>`, job1.shake ? "Ảnh bị rung hoặc mờ, nên bấm Chụp lại" : job1.found ? "Kéo 4 góc nếu chưa khớp" : "Chưa tìm thấy mép, bạn kéo 4 góc vào mép giấy", "dropshot") + `<div class="cat" id="cat"><canvas></canvas></div><div class="chips">${chip("turn", "Xoay")}${chip("full", "Lấy cả ảnh")}${job1.live ? chip("retake", "Chụp lại", job1.shake) : ""}</div>` + big("accept", "Dùng ảnh này"); },
-  cam() { const c = job1.card; return `<div class="may">${top_(`<b>${c ? (c.length ? "Chụp mặt sau" : "Chụp mặt trước") : "Chụp tài liệu"}</b>`, "", "dropcam")}<div class="ngam">${cam ? '<video id="vid" playsinline muted autoplay></video><canvas id="khung"></canvas>' : `<p class="trong">${esc(camErr || "Đang mở máy ảnh…")}</p>`}</div><p id="nhac">${cam ? "Đang tìm mép giấy…" : ""}</p><div class="bam"><button class="chip" data-a="native">${AND ? "Máy ảnh ngoài" : "Máy ảnh iPhone"}</button>${cam ? '<button class="tron" data-a="snap" aria-label="Chụp"></button>' : "<span></span>"}${cam && cam.getVideoTracks()[0].getCapabilities && cam.getVideoTracks()[0].getCapabilities().torch ? chip("torch", "Đèn", torch) : "<span></span>"}</div></div>`; },
+    return top_("<b>Scan Tài Liệu</b>", `Bản thử ${VER} · tài liệu chỉ nằm trên máy này`) + (live.length ? `<input class="tim" id="tim" placeholder="Tìm theo tên tài liệu" value="${esc(find)}">` : "") + `<div class="scroll">${cai ? moi() : ""}${s.map((d) => `<div class="card" data-a="open:${d.id}">${im(d.pages[0].out)}<div><b>${esc(d.name)}</b><span class="sub">${d.ky ? "Chữ ký" : d.pages.length + " trang"} · ${day(d.at)}</span></div><button class="x" data-a="bin:${d.id}" aria-label="Bỏ vào thùng rác">✕</button></div>`).join("") || `<p class="trong">${live.length ? "Không có tài liệu nào tên như vậy." : "Chưa có tài liệu. Bấm Chụp để bắt đầu."}</p>`}</div><div class="chips">${chip("card", "Scan thẻ 2 mặt")}${chip("sign", "Chữ ký")}${chip("pro", pro ? "Pro ✓" : "Bản Pro", pro)}${bin ? chip("trash", `Thùng rác (${bin})`) : ""}</div><div class="row">${big("lib", "Lấy ảnh có sẵn", "nhe")}${big("shoot", "Chụp")}</div>`; },
+  crop() { const c = job1.card; return top_(`<b>${c ? (c.length ? "Mặt sau" : "Mặt trước") : job1.ky ? "Khung chữ ký" : "Chỉnh mép giấy"}</b>`, job1.shake ? "Ảnh bị rung hoặc mờ, nên bấm Chụp lại" : job1.ky ? "Kéo 4 góc ôm sát chữ ký" : job1.found ? "Kéo 4 góc nếu chưa khớp" : "Chưa tìm thấy mép, bạn kéo 4 góc vào mép giấy", "dropshot") + `<div class="cat" id="cat"><canvas></canvas></div><div class="chips">${chip("turn", "Xoay")}${chip("full", "Lấy cả ảnh")}${job1.live ? chip("retake", "Chụp lại", job1.shake) : ""}</div>` + big("accept", job1.ky ? "Tách chữ ký" : "Dùng ảnh này"); },
+  cam() { const c = job1.card; return `<div class="may">${top_(`<b>${c ? (c.length ? "Chụp mặt sau" : "Chụp mặt trước") : job1.ky ? "Chụp chữ ký" : "Chụp tài liệu"}</b>`, "", "dropcam")}<div class="ngam">${cam ? '<video id="vid" playsinline muted autoplay></video><canvas id="khung"></canvas>' : `<p class="trong">${esc(camErr || "Đang mở máy ảnh…")}</p>`}</div><p id="nhac">${cam && !job1.ky ? "Đang tìm mép giấy…" : ""}</p><div class="bam"><button class="chip" data-a="${job1.ky ? "kyanh" : "native"}">${job1.ky ? "Ảnh có sẵn" : AND ? "Máy ảnh ngoài" : "Máy ảnh iPhone"}</button>${cam ? '<button class="tron" data-a="snap" aria-label="Chụp"></button>' : "<span></span>"}${cam && cam.getVideoTracks()[0].getCapabilities && cam.getVideoTracks()[0].getCapabilities().torch ? chip("torch", "Đèn", torch) : "<span></span>"}</div></div>`; },
   wait() { return ""; },
+  ky() { const k = cur.ky; return top_(`<input id="ten" value="${esc(cur.name)}" enterkeyhint="done">`, "Kéo để dời, chụm 2 ngón để phóng", "home") + `<div class="kynen" id="kynen"><canvas></canvas></div><div class="phong"><button class="chip" data-a="kyz:-" aria-label="Thu nhỏ">−</button><input type="range" id="kyz" min="20" max="400" value="${Math.round(k.z * 100)}" aria-label="Cỡ chữ ký"><button class="chip" data-a="kyz:+" aria-label="Phóng to">+</button><span id="kyp">${Math.round(k.z * 100)}%</span></div>
+<div class="chips hang"><span class="nhan">Nền</span>${NENKY.map(([c, t]) => chip("kybg:" + c, t, k.bg === c)).join("")}</div><div class="chips hang"><span class="nhan">Mực</span>${MUCKY.map(([c, t]) => chip("kyink:" + c, t, k.ink === c)).join("")}</div><div class="chips hang"><span class="nhan">Nét</span>${NETKY.map(([c, t]) => chip("kydam:" + c, t, k.dam === c)).join("")}</div>` + (ready ? `<p class="note" style="text-align:center;margin:8px 0 0">Đã xong · ${esc(ready.note)}</p>` + big("send", "Gửi hoặc lưu vào máy") : big("kyxuat", "Tạo ảnh chữ ký")); },
   more() { return top_(`<b>Đã thêm trang ${cur.pages.length}</b>`, cur.name, "todoc") + `<div class="xem">${im(cur.pages[sel].out)}</div><div class="row">${big("todoc", "Xong", "nhe")}${big("again", "Chụp trang tiếp")}</div>`; },
   flip() { return top_("<b>Đã có mặt trước</b>", "Lật thẻ lại rồi chụp mặt sau", "todoc") + `<div class="xem">${im(cur.pages[sel].out)}</div><div class="row">${big("todoc", "Chỉ 1 mặt", "nhe")}${big("again", "Chụp mặt sau")}</div>`; },
   doc() { const p = cur.pages[sel], n = cur.pages.length; return top_(`<input id="ten" value="${esc(cur.name)}" enterkeyhint="done">`, `Trang ${sel + 1} / ${n} · chạm tên để đổi`, "home") + `<div class="xem">${im(p.out)}</div>${n > 1 ? `<div class="dai">${cur.pages.map((q, i) => `<button data-a="sel:${i}" class="${i === sel ? "on" : ""}">${im(q.out)}</button>`).join("")}</div>` : ""}<div class="chips">${MODES.filter(([m]) => !(p.parts && m === "xoabong")).map(([m, t]) => chip("mode:" + m, p.parts && m === "goc" ? "Màu" : t, p.mode === m)).join("")}</div><div class="chips">${n > 1 ? chip("all", "Lọc cả bộ") : ""}${p.parts ? (p.parts.length < 2 ? chip("back", "Thêm mặt sau") : "") : chip("flat", "Nắn thẳng", p.flat)}${chip("rot", "Xoay")}${chip("addcam", "Thêm trang")}${chip("addlib", "Thêm từ ảnh")}${sel > 0 ? chip("up", "‹ Lên trước") : ""}${sel < n - 1 ? chip("down", "Ra sau ›") : ""}${chip("del", "Xoá trang")}</div>` + big("exp", "Lưu và gửi"); },
@@ -190,8 +229,8 @@ let proBack = "home";
 function draw() {
   if (view === "wait") return; $("#app").innerHTML = V[view]();
   for (const i of document.querySelectorAll("img[data-k]")) url(i.dataset.k).then((u) => { i.src = u; }).catch(() => {});
-  if (view === "crop") cropper();
-  if (["home", "doc", "exp", "pro", "trash"].includes(view)) closeCam();
+  if (view === "crop") cropper(); if (view === "ky") { kyVe(); for (const h of document.querySelectorAll(".hang")) { const o = h.querySelector(".on"); if (o) h.scrollLeft = o.offsetLeft - h.offsetLeft - h.clientWidth / 2 + o.offsetWidth / 2; } }
+  if (["home", "doc", "exp", "pro", "trash", "ky"].includes(view)) closeCam();
   const vd = $("#vid"); if (vd) { vd.srcObject = cam; vd.play().catch(() => {}); }
   const t = $("#tim"); if (t) t.oninput = () => { find = t.value; const p = t.selectionStart; draw(); const n = $("#tim"); if (n) { n.focus(); n.setSelectionRange(p, p); } };
   const n = $("#ten"); if (n) n.onchange = () => { const v = n.value.trim(); if (v && v !== cur.name) saveDoc({ ...cur, name: v }).catch((e) => ask("Chưa đổi được tên", e.message)); };
@@ -213,8 +252,8 @@ function cropper() {
 const go = (v) => { view = v; draw(); }, byId = (id) => docs.find((d) => d.id === id);
 const A = {
   cai: async () => { const e = inst; if (!e) return; inst = null; try { await e.prompt(); await e.userChoice; } catch {} draw(); },
-  home: () => { cur = null; go("home"); }, todoc: () => { job1 = null; ready = null; go("doc"); }, open: (id) => { cur = byId(id); sel = 0; go("doc"); },
-  shoot: () => startScan({}, false), lib: () => startScan({}, true), card: () => startScan({ card: [] }, false), addcam: () => startScan({ into: cur }, false), addlib: () => startScan({ into: cur }, true), back: () => startScan({ into: cur, at: sel, card: [...cur.pages[sel].parts] }, false), again: () => openCam(), snap, native: () => pick(false), retake: () => { job1.cv = null; openCam(); }, dropcam: () => leave(), torch: async () => { torch = !torch; try { await cam.getVideoTracks()[0].applyConstraints({ advanced: [{ torch }] }); } catch (e) { torch = false; } draw(); },
+  home: () => { cur = null; go("home"); }, todoc: () => { job1 = null; ready = null; go("doc"); }, open: (id) => { cur = byId(id); sel = 0; ready = null; go(cur.ky ? "ky" : "doc"); },
+  shoot: () => startScan({}, false), lib: () => startScan({}, true), card: () => startScan({ card: [] }, false), sign: () => startScan({ ky: true }, false), kyanh: () => pick(true), kyz: (d) => kyDat({ z: kyCo(cur.ky.z * (d === "+" ? 1.15 : 1 / 1.15)) }), kybg: (c) => { if (c === "anh") pick(true); else kyDat({ bg: c }); }, kyink: (c) => kyLoc({ ink: +c }), kydam: (c) => kyLoc({ dam: +c }), kyxuat: () => kyXuat(), addcam: () => startScan({ into: cur }, false), addlib: () => startScan({ into: cur }, true), back: () => startScan({ into: cur, at: sel, card: [...cur.pages[sel].parts] }, false), again: () => openCam(), snap, native: () => pick(false), retake: () => { job1.cv = null; openCam(); }, dropcam: () => leave(), torch: async () => { torch = !torch; try { await cam.getVideoTracks()[0].applyConstraints({ advanced: [{ torch }] }); } catch (e) { torch = false; } draw(); },
   dropshot: async () => { if (!await ask("Bỏ ảnh này?", "Ảnh vừa chụp sẽ không được thêm.", "Không", "Bỏ ảnh")) return; if (job1.files.length) return nextShot(); leave(); },
   turn: () => run("Đang xoay…", async () => { const c = paint(job1.cv, MAXSRC, 90); job1.cv.width = 1; job1.cv = c; job1.quad = [3, 0, 1, 2].map((i) => [1 - job1.quad[i][1], job1.quad[i][0]]); }), full: () => { job1.quad = [[0, 0], [1, 0], [1, 1], [0, 1]]; draw(); }, accept,
   sel: (i) => { sel = +i; draw(); }, mode: (m) => { const p = cur.pages[sel]; if (p.mode !== m) change(m, p.rot, !!p.flat); }, flat: () => { const p = cur.pages[sel]; change(p.mode, p.rot, !p.flat); }, rot: () => { const p = cur.pages[sel]; change(p.mode, (p.rot + 90) % 360, !!p.flat); }, all: allSame,
@@ -229,7 +268,7 @@ const leave = () => { const d = job1.into; job1 = null; if (d) { cur = d; sel = 
 const swapPage = (k) => run("", async () => { const p = [...cur.pages]; p.splice(sel + k, 0, ...p.splice(sel, 1)); await saveDoc({ ...cur, pages: p }); sel += k; });
 const wipe = async (d) => { await tx("doc", "readwrite", (s) => s.delete(d.id)); docs = docs.filter((x) => x.id !== d.id); await delImg(filesOf(d.pages)); };
 $("#app").onclick = (e) => { const b = e.target.closest("[data-a]"); if (!b || running) return; const [a, v] = b.dataset.a.split(":"); A[a](v); };
-addEventListener("resize", () => { if (view === "crop" && !running) draw(); });
+addEventListener("resize", () => { if ((view === "crop" || view === "ky" && document.activeElement !== $("#ten")) && !running) draw(); });
 (async () => {
   try { docs = (await tx("doc", "readonly", (s) => s.getAll())).sort((a, b) => b.at - a.at); for (const d of docs.filter((d) => d.del && Date.now() - d.del > 30 * NGAY)) await wipe(d); } catch (e) { ask("Không mở được danh sách tài liệu", "Nếu đang dùng chế độ Riêng tư của Safari, bạn mở lại ở chế độ thường.\n" + (e && e.message || "")); }
   draw(); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
