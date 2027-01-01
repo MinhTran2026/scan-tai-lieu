@@ -7,7 +7,7 @@ addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); inst = e; i
 addEventListener("appinstalled", () => { inst = null; if (docs && view === "home" && !running) draw(); });
 const moi = () => { const t = TRONG ? `Bạn đang mở link bên trong app khác. Bấm dấu ⋯ hoặc ⋮ ở góc màn hình, chọn mở bằng ${AND ? "Chrome" : "Safari"}, rồi cài từ đó.` : !AND ? "Trong Safari: bấm nút Chia sẻ → Thêm vào MH chính, rồi mở app từ đó. Tài liệu scan ở Safari không tự chuyển sang app." : inst ? "Mở nhanh như app, không cần tệp APK." : "Trong Chrome: bấm ⋮ ở góc trên → Cài đặt ứng dụng hoặc Thêm vào màn hình chính.";
   return `<div class="card"><div><b>${TRONG ? "Mở bằng trình duyệt để cài" : "Cài lên màn hình chính"}</b><span class="sub">${t}</span>${inst && !TRONG ? `<div class="chips" style="padding:8px 0 0">${chip("cai", "Cài đặt", true)}</div>` : ""}</div></div>`; };
-const VER = "0.4.1w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
+const VER = "0.4.2w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
 /* chỉ ở bản thử: cuối trang ghi thêm bản quét, bản xuất, loại máy, giờ xuất để dò lỗi. Bỏ khi phát hành */
 const THU = true;
 let may = (() => { const u = navigator.userAgent, a = /Android ([\d.]+); ([^;)]+)/.exec(u), i = /Version\/([\d.]+)/.exec(u) || /OS (\d+[_\d]*) like Mac/.exec(u); return a ? "Android " + a[1] + (a[2].trim() === "K" ? "" : " " + a[2].replace(/ Build.*/, "").trim()) : /iPhone|iPad|Macintosh/.test(u) ? ((/iPad/.test(u) || /Macintosh/.test(u) && navigator.maxTouchPoints > 1) && Math.min(screen.width, screen.height) >= 600 ? "iPad" : /iPhone|iPad/.test(u) || navigator.maxTouchPoints > 1 ? "iPhone" : "Mac") + (i ? " " + i[1].replace(/_/g, ".") : "") : AND ? "Android" : "máy tính"; })();
@@ -39,7 +39,7 @@ const filesOf = (ps) => [...new Set(ps.flatMap((p) => [p.src, p.out, p.nen, ...(
 // ---------- xử lý ảnh trong worker ----------
 let W, seq = 0; const wait = {};
 const job = (cmd, m, tr = []) => new Promise((ok, no) => {
-  if (!W) { W = new Worker("worker.js?v=18"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
+  if (!W) { W = new Worker("worker.js?v=19"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
   const id = ++seq; wait[id] = { ok, no }; W.postMessage({ id, cmd, m }, tr);
 });
 const load = (blob) => new Promise((ok, no) => { const u = URL.createObjectURL(blob), i = new Image(); i.onload = () => { ok(i); setTimeout(() => URL.revokeObjectURL(u), 3000); }; i.onerror = () => { URL.revokeObjectURL(u); no(new Error("Không đọc được ảnh này")); }; i.src = u; });
@@ -153,8 +153,8 @@ const kyCo = (z) => Math.max(.2, Math.min(4, z));
 const toPng = (r) => new Promise((ok, no) => { const c = r.buf ? document.createElement("canvas") : r; if (r.buf) { c.width = r.w; c.height = r.h; c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(r.buf), r.w, r.h), 0, 0); } c.toBlob((b) => { c.width = c.height = 1; b ? ok(b) : no(new Error("Không ghi được ảnh")); }, "image/png"); });
 /* đọc lỗi thì vẫn ở màn hình chỉnh khung, ảnh vừa chụp không mất */
 async function kyMoi(w, c) {
-  busy("Đang tách chữ ký…"); const anh = { buf: w.buf.slice(0), w: w.w, h: w.h }, o = await job("ky", { ...w, ink: 0, dam: 0 }, [w.buf]), out_ = await putImg(await toPng(o)), src = await putImg(await jpegOf(anh, .95)), at = Date.now(), t = new Date(at);
-  const d = { id: newId(), name: `Chữ ký ${day(at)} ${two(t.getHours())}h${two(t.getMinutes())}`, at, pages: [{ src, out: out_, mode: "goc", rot: 0, v: VER }], ky: { ink: 0, dam: 0, bg: "", z: 1, x: .5, y: .5 } }; await saveDoc(d); c.width = c.height = 1; job1 = null; cur = d; sel = 0; ready = null; view = "ky";
+  busy("Đang tách chữ ký…"); const anh = { buf: w.buf.slice(0), w: w.w, h: w.h }, o = await job("ky", { ...w, ink: 0, dam: -1 }, [w.buf]), out_ = await putImg(await toPng(o)), src = await putImg(await jpegOf(anh, .95)), at = Date.now(), t = new Date(at);
+  const d = { id: newId(), name: `Chữ ký ${day(at)} ${two(t.getHours())}h${two(t.getMinutes())}`, at, pages: [{ src, out: out_, mode: "goc", rot: 0, v: VER }], ky: { ink: 0, dam: -1, bg: "", z: 1, x: .5, y: .5 } }; await saveDoc(d); c.width = c.height = 1; job1 = null; cur = d; sel = 0; ready = null; view = "ky";
 }
 const kyDat = (p) => { ready = null; const d = { ...cur, ky: { ...cur.ky, ...p } }; cur = d; draw(); saveDoc(d).catch((e) => ask("Chưa lưu được", e.message)); };
 const kyLoc = (p) => run("Đang làm nét…", async () => { const k = { ...cur.ky, ...p }, g = cur.pages[0], m = data(paint(await load(await getImg(g.src)), 2000)), o = await putImg(await toPng(await job("ky", { ...m, ink: k.ink, dam: k.dam }, [m.buf]))); await saveDoc({ ...cur, ky: k, pages: [{ ...g, out: o, v: VER }] }); ready = null; await delImg([g.out]); });
