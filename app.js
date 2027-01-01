@@ -7,13 +7,17 @@ addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); inst = e; i
 addEventListener("appinstalled", () => { inst = null; if (docs && view === "home" && !running) draw(); });
 const moi = () => { const t = TRONG ? `Bạn đang mở link bên trong app khác. Bấm dấu ⋯ hoặc ⋮ ở góc màn hình, chọn mở bằng ${AND ? "Chrome" : "Safari"}, rồi cài từ đó.` : !AND ? "Trong Safari: bấm nút Chia sẻ → Thêm vào MH chính, rồi mở app từ đó. Tài liệu scan ở Safari không tự chuyển sang app." : inst ? "Mở nhanh như app, không cần tệp APK." : "Trong Chrome: bấm ⋮ ở góc trên → Cài đặt ứng dụng hoặc Thêm vào màn hình chính.";
   return `<div class="card"><div><b>${TRONG ? "Mở bằng trình duyệt để cài" : "Cài lên màn hình chính"}</b><span class="sub">${t}</span>${inst && !TRONG ? `<div class="chips" style="padding:8px 0 0">${chip("cai", "Cài đặt", true)}</div>` : ""}</div></div>`; };
-const VER = "0.3.13w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
+const VER = "0.3.14w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
 /* chỉ ở bản thử: cuối trang ghi thêm bản quét, bản xuất, loại máy, giờ xuất để dò lỗi. Bỏ khi phát hành */
 const THU = true;
-let may = (() => { const u = navigator.userAgent, a = /Android ([\d.]+); ([^;)]+)/.exec(u), i = /Version\/([\d.]+)/.exec(u) || /OS (\d+[_\d]*) like Mac/.exec(u); return a ? "Android " + a[1] + (a[2].trim() === "K" ? "" : " " + a[2].replace(/ Build.*/, "").trim()) : /iPhone|iPad|Macintosh/.test(u) ? ((/iPad/.test(u) || /Macintosh/.test(u) && navigator.maxTouchPoints > 1) && Math.min(screen.width, screen.height) >= 600 ? "iPad" : /iPhone|iPad/.test(u) || navigator.maxTouchPoints > 1 ? "iPhone" : "Mac") + (i ? " iOS " + i[1].replace(/_/g, ".") : "") : "máy tính"; })();
+let may = (() => { const u = navigator.userAgent, a = /Android ([\d.]+); ([^;)]+)/.exec(u), i = /Version\/([\d.]+)/.exec(u) || /OS (\d+[_\d]*) like Mac/.exec(u); return a ? "Android " + a[1] + (a[2].trim() === "K" ? "" : " " + a[2].replace(/ Build.*/, "").trim()) : /iPhone|iPad|Macintosh/.test(u) ? ((/iPad/.test(u) || /Macintosh/.test(u) && navigator.maxTouchPoints > 1) && Math.min(screen.width, screen.height) >= 600 ? "iPad" : /iPhone|iPad/.test(u) || navigator.maxTouchPoints > 1 ? "iPhone" : "Mac") + (i ? " " + i[1].replace(/_/g, ".") : "") : AND ? "Android" : "máy tính"; })();
+/* máy Apple mà không đọc được số phiên bản thì không đoán loại máy */
+if (/^(iPhone|iPad)$/.test(may)) may = "iPhone (iPad)";
 /* Chrome Android giấu tên máy trong userAgent, phải hỏi riêng */
 if (AND && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) navigator.userAgentData.getHighEntropyValues(["model", "platformVersion"]).then((h) => { if (h.model) may = `Android ${(h.platformVersion || "").split(".")[0]} ${h.model}`.replace(/ +/g, " "); }).catch(() => {});
-const dau = () => { const t = new Date(), q = [...new Set(cur.pages.map((p) => p.v || "bản cũ"))].join(", "); return `bản thử ${VER} · quét bằng ${q} · ${may} · xuất ${two(t.getDate())}/${two(t.getMonth() + 1)} ${two(t.getHours())}h${two(t.getMinutes())}`; };
+const dau = () => { const t = new Date(); return `bản thử ${VER} · Quét bằng ${may.split(" ").slice(0, 2).join(" ")} · Xuất ${two(t.getDate())}/${two(t.getMonth() + 1)}/${t.getFullYear()} ${two(t.getHours())}h${two(t.getMinutes())}`; };
+/* ghi ẩn trong PDF: thêm bản đã xử lý từng trang và tên máy đầy đủ */
+const dauAn = () => `${dau()} · trang làm bằng ${[...new Set(cur.pages.map((p) => p.v || "bản cũ"))].join(", ")} · ${may}`;
 const MODES = [["xoabong", "Xoá bóng"], ["goc", "Ảnh gốc"], ["xam", "Xám"], ["dentrang", "Đen trắng"]], SIZES = [[0, "Rõ nhất"], [5120, "Dưới 5 MB"], [2048, "Dưới 2 MB"], [1024, "Dưới 1 MB"]];
 const LEVELS = [[3000, .75], [2600, .7], [2300, .66], [2000, .62], [1750, .58], [1500, .52], [1300, .46], [1100, .4], [900, .35]];
 const $ = (q) => document.querySelector(q), two = (n) => String(n).padStart(2, "0"), day = (t) => { const d = new Date(t); return `${two(d.getDate())}-${two(d.getMonth() + 1)}-${d.getFullYear()}`; };
@@ -35,7 +39,7 @@ const filesOf = (ps) => [...new Set(ps.flatMap((p) => [p.src, p.out, ...(p.parts
 // ---------- xử lý ảnh trong worker ----------
 let W, seq = 0; const wait = {};
 const job = (cmd, m, tr = []) => new Promise((ok, no) => {
-  if (!W) { W = new Worker("worker.js?v=13"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
+  if (!W) { W = new Worker("worker.js?v=14"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
   const id = ++seq; wait[id] = { ok, no }; W.postMessage({ id, cmd, m }, tr);
 });
 const load = (blob) => new Promise((ok, no) => { const u = URL.createObjectURL(blob), i = new Image(); i.onload = () => { ok(i); setTimeout(() => URL.revokeObjectURL(u), 3000); }; i.onerror = () => { URL.revokeObjectURL(u); no(new Error("Không đọc được ảnh này")); }; i.src = u; });
@@ -143,7 +147,7 @@ const allSame = () => run("Đang xử lý…", async () => { const mode = cur.pa
 // ---------- PDF ----------
 async function stampImg() { const T = THU ? STAMP + " · " + dau() : STAMP, c = document.createElement("canvas"), g = c.getContext("2d"), F = "48px -apple-system,system-ui,sans-serif"; g.font = F; c.width = Math.ceil(g.measureText(T).width) + 24; c.height = 66; g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, 66); g.font = F; g.fillStyle = "#6e7d7a"; g.fillText(T, 12, 49); const w = c.width; return { blob: await toJpeg(c, .9), w, h: 66 }; }
 async function pdf(imgs, stamp) {
-  const P = [], off = []; let n = 0; const ghi = THU ? "%" + plain(dau()).replace(/·/g, "|").replace(/[^ -~]/g, "") + "\n" : ""; const put = (x) => { const b = typeof x === "string" ? new TextEncoder().encode(x) : x; P.push(b); n += b.length === undefined ? b.size : b.length; }, obj = (i, s) => { off[i] = n; put(`${i} 0 obj\n${s}\nendobj\n`); }, st = 3 + imgs.length * 3;
+  const P = [], off = []; let n = 0; const ghi = THU ? "%" + plain(dauAn()).replace(/·/g, "|").replace(/[^ -~]/g, "") + "\n" : ""; const put = (x) => { const b = typeof x === "string" ? new TextEncoder().encode(x) : x; P.push(b); n += b.length === undefined ? b.size : b.length; }, obj = (i, s) => { off[i] = n; put(`${i} 0 obj\n${s}\nendobj\n`); }, st = 3 + imgs.length * 3;
   const pic = (i, g) => { off[i] = n; put(`${i} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${g.w} /Height ${g.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${g.blob.size} >>\nstream\n`); put(g.blob); put("\nendstream\nendobj\n"); };
   put("%PDF-1.4\n"); put(new Uint8Array([37, 226, 227, 207, 211, 10])); obj(1, "<< /Type /Catalog /Pages 2 0 R >>"); obj(2, `<< /Type /Pages /Count ${imgs.length} /Kids [ ${imgs.map((_, i) => 3 + i * 3 + " 0 R").join(" ")} ] >>`);
   imgs.forEach((g, i) => {
