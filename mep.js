@@ -1,0 +1,92 @@
+// Tìm 4 góc tờ giấy trong ảnh chụp và kéo thẳng về hình chữ nhật. JS thuần, chạy được trong worker và node.
+(function (G) {
+  /** d: RGBA, w x h (nên thu về khoảng 400 điểm). Trả về {quad:[[x,y] x4] trái-trên, phải-trên, phải-dưới, trái-dưới, tỉ lệ 0..1, score} ; không chắc thì quad = null */
+  function detect(d, w, h) {
+    const n = w * h, ch = [0, 1, 2].map((c) => { const a = new Float32Array(n); for (let i = 0; i < n; i++) a[i] = d[i * 4 + c]; return blur(blur(a, w, h), w, h); });
+    const mag = new Float32Array(n), ang = new Float32Array(n);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x; let best = 0, bx = 0, by = 0;
+      for (const a of ch) { const gx = a[i + 1] - a[i - 1] + .5 * (a[i + 1 - w] - a[i - 1 - w] + a[i + 1 + w] - a[i - 1 + w]), gy = a[i + w] - a[i - w] + .5 * (a[i + w - 1] - a[i - w - 1] + a[i + w + 1] - a[i - w + 1]), m = gx * gx + gy * gy; if (m > best) { best = m; bx = gx; by = gy; } }
+      mag[i] = Math.sqrt(best); ang[i] = Math.atan2(by, bx);
+    }
+    const thr = Math.max(9, quant(mag, .88)), T = 180, R = Math.ceil(Math.hypot(w, h)), cos = [], sin = []; for (let t = 0; t < T; t++) { cos.push(Math.cos(t * Math.PI / T)); sin.push(Math.sin(t * Math.PI / T)); }
+    const acc = new Float32Array(T * (2 * R + 1));
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x; if (mag[i] < thr) continue; const a = ang[i], ax = Math.round(Math.cos(a)), ay = Math.round(Math.sin(a)); if (mag[i] < mag[i + ax + ay * w] || mag[i] < mag[i - ax - ay * w]) continue; // chỉ giữ đỉnh của mép
+      const t0 = Math.round(a * T / Math.PI), v = Math.min(3, mag[i] / thr);
+      for (let k = -4; k <= 4; k++) { const t = ((t0 + k) % T + T) % T; acc[t * (2 * R + 1) + Math.round(x * cos[t] + y * sin[t]) + R] += v; }
+    }
+    // lấy lần lượt các đường mạnh nhất, tách nhóm gần ngang / gần dọc
+    const H = [], V = [], W2 = 2 * R + 1;
+    for (let it = 0; it < 60 && (H.length < 12 || V.length < 12); it++) {
+      let b = 0, bi = 0; for (let i = 0; i < acc.length; i++) if (acc[i] > b) { b = acc[i]; bi = i; }
+      if (b < Math.min(w, h) * .12) break;
+      const t = Math.floor(bi / W2), r = bi % W2 - R;
+      for (let dt = -5; dt <= 5; dt++) { let tt = t + dt, rr = r; if (tt < 0) { tt += T; rr = -r; } else if (tt >= T) { tt -= T; rr = -r; } for (let dr = -6; dr <= 6; dr++) { const q = rr + dr + R; if (q >= 0 && q < W2) acc[tt * W2 + q] = 0; } }
+      const dev = Math.abs(t - T / 2); (dev < T * .25 ? H : V).push({ a: cos[t], b: sin[t], c: -r });
+    }
+    // mép ảnh: dùng khi giấy tràn khung
+    H.push({ a: 0, b: 1, c: -1, edge: 1 }, { a: 0, b: 1, c: -(h - 2), edge: 1 }); V.push({ a: 1, b: 0, c: -1, edge: 1 }, { a: 1, b: 0, c: -(w - 2), edge: 1 });
+    const all = []; let top = 0;
+    for (let i = 0; i < H.length; i++) for (let j = 0; j < H.length; j++) {
+      if (i === j || at(H[i], w / 2, 1) >= at(H[j], w / 2, 1) - h * .2) continue;
+      for (let k = 0; k < V.length; k++) for (let l = 0; l < V.length; l++) {
+        if (k === l || at(V[k], h / 2, 0) >= at(V[l], h / 2, 0) - w * .2) continue;
+        if (H[i].edge && H[j].edge && V[k].edge && V[l].edge) continue;
+        const q = [cross(H[i], V[k]), cross(H[i], V[l]), cross(H[j], V[l]), cross(H[j], V[k])]; if (q.some((p) => !p || p[0] < -w * .04 || p[0] > w * 1.04 || p[1] < -h * .04 || p[1] > h * 1.04)) continue;
+        const A = area(q) / n; if (A < .1 || !square(q)) continue;
+        const L = [H[i], V[l], H[j], V[k]]; let s = 0, low = 1; for (let e = 0; e < 4; e++) { const v = L[e].edge ? .42 : side(q[e], q[(e + 1) % 4], q); s += v; low = Math.min(low, v); }
+        const sc = (s / 4 * .7 + low * .3) * (.62 + .38 * Math.sqrt(Math.min(1, A / .7))); if (sc >= .5) all.push({ quad: q, score: sc }); top = Math.max(top, sc);
+      }
+    }
+    /** độ rõ của một cạnh: có mép chạy dọc theo, và hai bên khác màu nhau */
+    function side(p, q, all) {
+      const cx = (all[0][0] + all[1][0] + all[2][0] + all[3][0]) / 4, cy = (all[0][1] + all[1][1] + all[2][1] + all[3][1]) / 4, len = Math.hypot(q[0] - p[0], q[1] - p[1]); let nx = -(q[1] - p[1]) / len, ny = (q[0] - p[0]) / len; if ((cx - p[0]) * nx + (cy - p[1]) * ny < 0) { nx = -nx; ny = -ny; }
+      let hit = 0, diff = 0, m = 0; const N = 50;
+      for (let k = 2; k < N - 1; k++) {
+        const x = p[0] + (q[0] - p[0]) * k / N, y = p[1] + (q[1] - p[1]) * k / N; m++; let g = 0; for (let o = -2; o <= 2; o++) { const X = Math.round(x + nx * o), Y = Math.round(y + ny * o); if (X > 0 && Y > 0 && X < w - 1 && Y < h - 1) g = Math.max(g, mag[Y * w + X] * Math.abs(Math.cos(ang[Y * w + X]) * nx + Math.sin(ang[Y * w + X]) * ny)); }
+        if (g > thr * .6) hit++;
+        const a = px(x + nx * 5, y + ny * 5), b = px(x - nx * 5, y - ny * 5); if (a < 0 || b < 0) continue; let s = 0; for (const c of ch) s = Math.max(s, Math.abs(c[a] - c[b])); const br = ch[0][a] + ch[1][a] + ch[2][a] > ch[0][b] + ch[1][b] + ch[2][b]; diff += Math.min(1, s / 32) * (br ? 1 : .7);
+      }
+      return hit / m * .6 + diff / m * .4;
+    }
+    function px(x, y) { x = Math.round(x); y = Math.round(y); return x < 0 || y < 0 || x >= w || y >= h ? -1 : y * w + x; }
+    // ngoài khung cùng màu với trong khung thì đó là khung bảng trên tờ giấy lấp kín ảnh, không phải mép giấy
+    all.sort((a, b) => b.score - a.score); const best = all.slice(0, 60).find((c) => differ(c.quad)); if (!best) return { quad: null, score: top };
+    function differ(q) {
+      const I = [[], [], []], O = [[], [], []]; for (let y = 2; y < h; y += 4) for (let x = 2; x < w; x += 4) { let s = 0; for (let e = 0; e < 4; e++) { const a = q[e], b = q[(e + 1) % 4]; if ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) > 0) s++; } const T = s === 4 ? I : O; for (let c = 0; c < 3; c++) T[c].push(ch[c][y * w + x]); }
+      if (O[0].length < 40) return true; const md = (v) => v.sort((a, b) => a - b)[v.length * .75 | 0]; return Math.max(...I.map((v, c) => Math.abs(md(v) - md(O[c])))) > 30;
+    }
+    return { quad: best.quad.map((p) => [clamp(p[0] / w), clamp(p[1] / h)]), score: best.score };
+  }
+  const clamp = (v) => Math.max(0, Math.min(1, v));
+  const at = (L, v, hor) => hor ? (-L.c - L.a * v) / L.b : (-L.c - L.b * v) / L.a;
+  function cross(p, q) { const d = p.a * q.b - q.a * p.b; return Math.abs(d) < 1e-6 ? null : [(p.b * q.c - q.b * p.c) / d, (q.a * p.c - p.a * q.c) / d]; }
+  function area(q) { let s = 0; for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4]; s += a[0] * b[1] - b[0] * a[1]; } return Math.abs(s) / 2; }
+  /** các góc phải gần vuông (55–125 độ) */
+  function square(q) { for (let i = 0; i < 4; i++) { const a = q[(i + 3) % 4], b = q[i], c = q[(i + 1) % 4], x1 = a[0] - b[0], y1 = a[1] - b[1], x2 = c[0] - b[0], y2 = c[1] - b[1]; if (Math.abs(x1 * x2 + y1 * y2) > .57 * Math.hypot(x1, y1) * Math.hypot(x2, y2)) return false; } return true; }
+  function blur(a, w, h) { const t = new Float32Array(a.length), o = new Float32Array(a.length); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; t[i] = (a[x ? i - 1 : i] + 2 * a[i] + a[x < w - 1 ? i + 1 : i]) / 4; } for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; o[i] = (t[y ? i - w : i] + 2 * t[i] + t[y < h - 1 ? i + w : i]) / 4; } return o; }
+  function quant(a, q) { const H = new Uint32Array(1024); for (const v of a) H[Math.min(1023, v | 0)]++; let s = 0; for (let i = 0; i < 1024; i++) { s += H[i]; if (s >= a.length * q) return i; } return 1023; }
+
+  /** kéo tứ giác về hình chữ nhật; p: Uint32 điểm ảnh, quad theo tỉ lệ 0..1. Trả về {px,w,h} */
+  function warp(p, w, h, quad, max) {
+    const q = quad.map((c) => [c[0] * (w - 1), c[1] * (h - 1)]), D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    let W = Math.max(D(q[0], q[1]), D(q[3], q[2])), Hh = Math.max(D(q[0], q[3]), D(q[1], q[2])); const ratio = Math.max(W, Hh) / Math.min(W, Hh);
+    if (Math.abs(ratio / Math.SQRT2 - 1) < .09) { if (Hh > W) Hh = W * Math.SQRT2; else W = Hh * Math.SQRT2; } // gần khổ A4 thì về đúng A4
+    const s = Math.min(1, max / Math.max(W, Hh)); W = Math.max(8, Math.round(W * s)); Hh = Math.max(8, Math.round(Hh * s));
+    // phép chiếu từ ô vuông đơn vị sang tứ giác
+    const [a, b, c, d] = q, sx = a[0] - b[0] + c[0] - d[0], sy = a[1] - b[1] + c[1] - d[1], dx1 = b[0] - c[0], dx2 = d[0] - c[0], dy1 = b[1] - c[1], dy2 = d[1] - c[1], den = dx1 * dy2 - dx2 * dy1, g = (sx * dy2 - dx2 * sy) / den, k = (dx1 * sy - sx * dy1) / den;
+    const A = b[0] - a[0] + g * b[0], B = d[0] - a[0] + k * d[0], E = b[1] - a[1] + g * b[1], F = d[1] - a[1] + k * d[1], out = new Uint32Array(W * Hh), N = s < .7 ? 2 : 1;
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+      let r = 0, gg = 0, bb = 0;
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const u = (x + (i + .5) / N) / W, v = (y + (j + .5) / N) / Hh, z = g * u + k * v + 1, X = Math.max(0, Math.min(w - 1.001, (A * u + B * v + a[0]) / z)), Y = Math.max(0, Math.min(h - 1.001, (E * u + F * v + a[1]) / z)), x0 = X | 0, y0 = Y | 0, fx = X - x0, fy = Y - y0, o = y0 * w + x0;
+        const p0 = p[o], p1 = p[o + 1], p2 = p[o + w], p3 = p[o + w + 1], k0 = (1 - fx) * (1 - fy), k1 = fx * (1 - fy), k2 = (1 - fx) * fy, k3 = fx * fy;
+        r += (p0 & 255) * k0 + (p1 & 255) * k1 + (p2 & 255) * k2 + (p3 & 255) * k3; gg += (p0 >> 8 & 255) * k0 + (p1 >> 8 & 255) * k1 + (p2 >> 8 & 255) * k2 + (p3 >> 8 & 255) * k3; bb += (p0 >> 16 & 255) * k0 + (p1 >> 16 & 255) * k1 + (p2 >> 16 & 255) * k2 + (p3 >> 16 & 255) * k3;
+      }
+      const m = N * N; out[y * W + x] = (255 << 24 | (bb / m + .5) << 16 | (gg / m + .5) << 8 | (r / m + .5)) >>> 0;
+    }
+    return { px: out, w: W, h: Hh };
+  }
+  G.Mep = { detect, warp };
+})(typeof self !== "undefined" ? self : globalThis);

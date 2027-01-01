@@ -1,0 +1,158 @@
+// Scan Tài Liệu – bản web thử trên iPhone. Mọi xử lý nằm trên máy, không gửi ảnh đi đâu.
+"use strict";
+const VER = "0.3.1w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
+const MODES = [["xoabong", "Xoá bóng"], ["goc", "Ảnh gốc"], ["xam", "Xám"], ["dentrang", "Đen trắng"]], SIZES = [[0, "Rõ nhất"], [5120, "Dưới 5 MB"], [2048, "Dưới 2 MB"], [1024, "Dưới 1 MB"]];
+const LEVELS = [[3000, .75], [2600, .7], [2300, .66], [2000, .62], [1750, .58], [1500, .52], [1300, .46], [1100, .4], [900, .35]];
+const $ = (q) => document.querySelector(q), two = (n) => String(n).padStart(2, "0"), day = (t) => { const d = new Date(t); return `${two(d.getDate())}-${two(d.getMonth() + 1)}-${d.getFullYear()}`; };
+const plain = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D"), fileName = (s) => plain(s).replace(/[^A-Za-z0-9-]+/g, "_").replace(/^_+|_+$/g, "") || "Scan", mb = (n) => n < 1048576 ? Math.max(1, Math.round(n / 1024)) + " KB" : (n / 1048576).toFixed(1).replace(".", ",") + " MB";
+let docs = [], view = "home", cur = null, sel = 0, find = "", out = { kind: "pdf", kb: 0 }, pro = localStorage.getItem("pro") === "1", ready = null;
+
+// ---------- lưu trên máy (IndexedDB): bảng doc giữ danh sách, bảng anh giữ ảnh ----------
+const db = new Promise((ok, no) => { const r = indexedDB.open("scan", 1); r.onupgradeneeded = () => { r.result.createObjectStore("doc", { keyPath: "id" }); r.result.createObjectStore("anh"); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const tx = async (st, mode, f) => { const d = await db; return new Promise((ok, no) => { const t = d.transaction(st, mode), r = f(t.objectStore(st)); t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error || new Error("Máy không đủ chỗ lưu")); }); };
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+/* cất dạng ArrayBuffer: Safari từng làm hỏng Blob trong IndexedDB */
+const putImg = async (blob) => { const k = newId(), b = await blob.arrayBuffer(); await tx("anh", "readwrite", (s) => s.put(b, k)); return k; };
+const getImg = async (k) => { const b = await tx("anh", "readonly", (s) => s.get(k)); if (!b) throw new Error("Không tìm thấy ảnh trang"); return new Blob([b], { type: "image/jpeg" }); };
+const delImg = async (ks) => { ks = ks.filter(Boolean); for (const k of ks) { if (urls[k]) { URL.revokeObjectURL(urls[k]); delete urls[k]; } } if (ks.length) await tx("anh", "readwrite", (s) => { ks.forEach((k) => s.delete(k)); }); };
+const saveDoc = async (d) => { await tx("doc", "readwrite", (s) => s.put(d)); const i = docs.findIndex((x) => x.id === d.id); if (i < 0) docs.unshift(d); else docs[i] = d; if (cur && cur.id === d.id) cur = d; };
+const urls = {}, url = async (k) => urls[k] || (urls[k] = URL.createObjectURL(await getImg(k)));
+const filesOf = (ps) => [...new Set(ps.flatMap((p) => [p.src, p.out, ...(p.parts || [])]))];
+
+// ---------- xử lý ảnh trong worker ----------
+let W, seq = 0; const wait = {};
+const job = (cmd, m, tr = []) => new Promise((ok, no) => {
+  if (!W) { W = new Worker("worker.js?v=1"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
+  const id = ++seq; wait[id] = { ok, no }; W.postMessage({ id, cmd, m }, tr);
+});
+const load = (blob) => new Promise((ok, no) => { const u = URL.createObjectURL(blob), i = new Image(); i.onload = () => { ok(i); setTimeout(() => URL.revokeObjectURL(u), 3000); }; i.onerror = () => { URL.revokeObjectURL(u); no(new Error("Không đọc được ảnh này")); }; i.src = u; });
+/** vẽ ảnh lên canvas, thu về tối đa max điểm cạnh dài, xoay rot độ */
+function paint(i, max, rot = 0) { const w0 = i.naturalWidth || i.width, h0 = i.naturalHeight || i.height, s = Math.min(1, max / Math.max(w0, h0)), w = Math.round(w0 * s), h = Math.round(h0 * s), c = document.createElement("canvas"), t = rot % 180 !== 0; c.width = t ? h : w; c.height = t ? w : h; const g = c.getContext("2d", { willReadFrequently: true }); g.imageSmoothingQuality = "high"; g.translate(c.width / 2, c.height / 2); g.rotate(rot * Math.PI / 180); g.drawImage(i, -w / 2, -h / 2, w, h); return c; }
+const data = (c) => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height), r = { buf: d.data.buffer, w: c.width, h: c.height }; c.width = c.height = 1; return r; };
+const toJpeg = (c, q) => new Promise((ok, no) => c.toBlob((b) => { c.width = c.height = 1; b ? ok(b) : no(new Error("Không ghi được ảnh")); }, "image/jpeg", q));
+const jpegOf = (r, q = .88) => { const c = document.createElement("canvas"); c.width = r.w; c.height = r.h; c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(r.buf), r.w, r.h), 0, 0); return toJpeg(c, q); };
+async function render(src, mode, rot, flat) { const i = await load(await getImg(src)); if (mode === "goc" && !flat) return toJpeg(paint(i, MAX, rot), .88); const m = data(paint(i, MAX, rot)); return jpegOf(await job("loc", { ...m, mode, flat }, [m.buf])); }
+async function makeCard(parts) { const sides = []; for (const k of parts) sides.push(data(paint(await load(await getImg(k)), 2200))); return jpegOf(await job("the", { sides }, sides.map((s) => s.buf)), .9); }
+
+// ---------- hộp thoại ----------
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const ask = (t, p, no, yes) => new Promise((ok) => { $("#lop").innerHTML = `<div class="hop"><b>${esc(t)}</b><p>${esc(p)}</p><div class="nut">${no ? `<button data-k="0">${esc(no)}</button>` : ""}<button class="c" data-k="1">${esc(yes || "Đã hiểu")}</button></div></div>`; $("#lop").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; $("#lop").onclick = null; $("#lop").innerHTML = ""; ok(b.dataset.k === "1"); }; });
+const busy = (t) => { $("#lop").onclick = null; $("#lop").innerHTML = t ? `<div class="hop ban"><i></i>${esc(t)}</div>` : ""; };
+let running = false;
+async function run(t, f) { if (running) return; running = true; if (t) busy(t); try { await f(); } catch (e) { busy(""); await ask("Chưa làm được", e && e.message || String(e)); } finally { busy(""); running = false; draw(); } }
+
+// ---------- chụp → chỉnh mép → thành trang ----------
+let job1 = null; // {files, into, card: null | [mặt trước], img, quad, cv}
+const pick = (many) => { const i = $(many ? "#chon" : "#chup"); i.value = ""; i.click(); };
+function startScan(o, many) { job1 = { files: [], added: 0, ...o }; pick(many); }
+for (const q of ["#chup", "#chon"]) $(q).onchange = (e) => { const f = [...e.target.files]; if (!f.length || !job1) return; job1.files.push(...f); nextShot(); };
+const nextShot = () => run("Đang tìm mép giấy…", async () => {
+  const f = job1.files.shift(); if (!f) return; job1.cv = paint(await load(f), MAXSRC); await seek(); view = "crop";
+});
+async function seek() { const s = data(paint(job1.cv, 400)), r = await job("tim", s, [s.buf]); job1.found = !!r.quad; job1.quad = r.quad || [[.02, .02], [.98, .02], [.98, .98], [.02, .98]]; }
+const accept = () => run("Đang cắt và làm rõ…", async () => {
+  const j = job1, c = j.cv, d = c.getContext("2d").getImageData(0, 0, c.width, c.height), w = await job("cat", { buf: d.data.buffer, w: c.width, h: c.height, quad: j.quad, max: MAX }, [d.data.buffer]); c.width = c.height = 1;
+  const src = await putImg(await jpegOf(w, .92)), at = Date.now(), name = (k) => { const t = new Date(at); return `${k} ${day(at)} ${two(t.getHours())}h${two(t.getMinutes())}`; };
+  if (j.card) {
+    j.card.push(src); let doc = j.into, old = null;
+    const first = { src, out: src, mode: "goc", rot: 0, parts: [...j.card] };
+    if (!doc) { doc = { id: newId(), name: name("Thẻ"), at, pages: [first] }; await saveDoc(doc); j.into = doc; j.at = 0; }
+    busy("Đang xếp thẻ lên trang A4…"); old = doc.pages[j.at]; const k = await putImg(await makeCard(j.card));
+    doc = { ...doc, pages: doc.pages.map((p, i) => i === j.at ? { src: k, out: k, mode: "goc", rot: 0, parts: [...j.card] } : p) }; await saveDoc(doc); j.into = doc;
+    await delImg([old.src, old.out].filter((x) => !j.card.includes(x))); cur = doc; sel = j.at; view = j.card.length < 2 ? "flip" : "doc"; return;
+  }
+  /* ghi ảnh gốc trước khi lọc: có tắt giữa chừng cũng không mất trang */
+  let doc = j.into || { id: newId(), name: name("Scan"), at, pages: [] }; const n = doc.pages.length, page = { src, out: src, mode: "goc", rot: 0 };
+  doc = { ...doc, pages: [...doc.pages, page] }; await saveDoc(doc); j.into = doc; cur = doc; sel = n; j.added++;
+  view = j.files.length ? "wait" : "more";
+  let o; try { o = await putImg(await render(src, "xoabong", 0, true)); } catch (e) { view = "doc"; job1 = null; throw new Error("Trang đã lưu ở dạng ảnh gốc, nhưng chưa làm rõ được. Bạn thử bấm Xoá bóng lại.\n" + e.message); }
+  doc = { ...doc, pages: doc.pages.map((p, i) => i === n ? { ...p, out: o, mode: "xoabong", flat: true } : p) }; await saveDoc(doc); j.into = doc; cur = doc;
+}).then(() => { if (view === "wait") nextShot(); });
+const change = (mode, rot, flat) => run("Đang xử lý…", async () => { const at = sel, old = cur.pages[at], o = mode === "goc" && !rot && !flat ? old.src : await putImg(await render(old.src, mode, rot, flat)); await saveDoc({ ...cur, pages: cur.pages.map((p, i) => i === at ? { ...p, out: o, mode, rot, flat } : p) }); if (old.out !== old.src && old.out !== o) await delImg([old.out]); });
+const allSame = () => run("Đang xử lý…", async () => { const mode = cur.pages[sel].mode; for (let i = 0; i < cur.pages.length; i++) { const p = cur.pages[i]; if (p.mode === mode || p.parts && mode === "xoabong") continue; busy(`Đang xử lý trang ${i + 1}/${cur.pages.length}…`); const o = await putImg(await render(p.src, mode, p.rot, !!p.flat)); await saveDoc({ ...cur, pages: cur.pages.map((q, k) => k === i ? { ...q, out: o, mode } : q) }); if (p.out !== p.src) await delImg([p.out]); } });
+
+// ---------- PDF ----------
+async function stampImg() { const c = document.createElement("canvas"), g = c.getContext("2d"), F = "48px -apple-system,system-ui,sans-serif"; g.font = F; c.width = Math.ceil(g.measureText(STAMP).width) + 24; c.height = 66; g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, 66); g.font = F; g.fillStyle = "#6e7d7a"; g.fillText(STAMP, 12, 49); const w = c.width; return { blob: await toJpeg(c, .9), w, h: 66 }; }
+async function pdf(imgs, stamp) {
+  const P = [], off = []; let n = 0; const put = (x) => { const b = typeof x === "string" ? new TextEncoder().encode(x) : x; P.push(b); n += b.length === undefined ? b.size : b.length; }, obj = (i, s) => { off[i] = n; put(`${i} 0 obj\n${s}\nendobj\n`); }, st = 3 + imgs.length * 3;
+  const pic = (i, g) => { off[i] = n; put(`${i} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${g.w} /Height ${g.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${g.blob.size} >>\nstream\n`); put(g.blob); put("\nendstream\nendobj\n"); };
+  put("%PDF-1.4\n"); put(new Uint8Array([37, 226, 227, 207, 211, 10])); obj(1, "<< /Type /Catalog /Pages 2 0 R >>"); obj(2, `<< /Type /Pages /Count ${imgs.length} /Kids [ ${imgs.map((_, i) => 3 + i * 3 + " 0 R").join(" ")} ] >>`);
+  imgs.forEach((g, i) => {
+    const id = 3 + i * 3, L = g.w > g.h, pw = L ? 841.89 : 595.28, ph = L ? 595.28 : 841.89, strip = stamp && !g.card ? 17 : 0, k = Math.min(pw / g.w, (ph - strip) / g.h), iw = g.w * k, ih = g.h * k, f = (v) => v.toFixed(3);
+    let c = `q ${f(iw)} 0 0 ${f(ih)} ${f((pw - iw) / 2)} ${f(strip + (ph - strip - ih) / 2)} cm /I Do Q\n`; if (stamp) { const sw = 9 * stamp.w / stamp.h; c += `q ${f(sw)} 0 0 9 ${f((pw - sw) / 2)} 4 cm /S Do Q\n`; }
+    obj(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /I ${id + 2} 0 R ${stamp ? `/S ${st} 0 R ` : ""}>> >> /Contents ${id + 1} 0 R >>`); obj(id + 1, `<< /Length ${c.length} >>\nstream\n${c}\nendstream`); pic(id + 2, g);
+  });
+  if (stamp) pic(st, stamp); const x = n, N = off.length; put(`xref\n0 ${N}\n0000000000 65535 f \n` + off.slice(1).map((o) => String(o).padStart(10, "0") + " 00000 n \n").join("") + `trailer\n<< /Size ${N} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`);
+  return new Blob(P, { type: "application/pdf" });
+}
+const meas = async (blob, card) => { const i = await load(blob); return { blob, w: i.naturalWidth, h: i.naturalHeight, card }; };
+async function squeeze(g, [max, q]) { const c = paint(await load(g.blob), max), w = c.width, h = c.height, b = await toJpeg(c, q); return b.size < g.blob.size ? { blob: b, w, h, card: g.card } : g; }
+async function build() {
+  const base = fileName(cur.name), imgs = [], stamp = pro ? null : await stampImg(); for (const p of cur.pages) imgs.push(await meas(await getImg(p.out), !!p.parts));
+  if (out.kind === "jpg") { if (!stamp) return imgs.map((g, i) => new File([g.blob], `${base}_${i + 1}.jpg`, { type: "image/jpeg" })); const s = await load(stamp.blob), r = []; for (let i = 0; i < imgs.length; i++) { const g = imgs[i], im = await load(g.blob), t = Math.round(Math.max(g.w, g.h) / 48), c = document.createElement("canvas"); c.width = g.w; c.height = g.h + (g.card ? 0 : t); const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0); const h = t * .6, w = h * stamp.w / stamp.h; x.drawImage(s, (c.width - w) / 2, c.height - t * .8, w, h); r.push(new File([await toJpeg(c, .88)], `${base}_${i + 1}.jpg`, { type: "image/jpeg" })); } return r; }
+  let b = await pdf(imgs, stamp); const max = out.kb * 1024;
+  if (max && b.size > max) { busy("Đang nén PDF…"); const pr = [...imgs].sort((a, c) => c.blob.size - a.blob.size).slice(0, 3), sum = (l) => l.reduce((s, g) => s + g.blob.size, 0), share = sum(imgs) / sum(pr); let k = 0; for (; k < LEVELS.length - 1; k++) { const t = []; for (const g of pr) t.push(await squeeze(g, LEVELS[k])); if (sum(t) * share + 3000 <= max * .97) break; } for (; ; k++) { const t = []; for (const g of imgs) t.push(await squeeze(g, LEVELS[k])); b = await pdf(t, stamp); if (b.size <= max || k === LEVELS.length - 1) break; } }
+  return [new File([b], base + ".pdf", { type: "application/pdf" })];
+}
+/* iPhone chỉ mở bảng Chia sẻ ngay sau khi chạm, nên tạo tệp xong mới hiện nút Gửi */
+const prepare = () => run(out.kind === "pdf" ? "Đang tạo PDF…" : "Đang tạo ảnh…", async () => { ready = await build(); const s = ready.reduce((a, f) => a + f.size, 0); ready.note = (ready.length > 1 ? ready.length + " ảnh · " : "") + mb(s) + (out.kind === "pdf" && out.kb && s > out.kb * 1024 ? " · nén hết mức vẫn lớn hơn cỡ bạn chọn" : ""); });
+async function send() { const f = [...ready]; if (navigator.canShare && navigator.canShare({ files: f })) { try { await navigator.share({ files: f }); } catch (e) { if (e.name !== "AbortError") ask("Chưa gửi được", e.message); } } else for (const x of f) { const a = document.createElement("a"); a.href = URL.createObjectURL(x); a.download = x.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); } }
+
+// ---------- màn hình ----------
+const top_ = (t, sub, back) => `<div class="top">${back ? `<button class="back" data-a="${back}" aria-label="Quay lại">‹</button>` : ""}<div class="ti">${t}<div class="sub">${esc(sub || "")}</div></div></div>`, chip = (a, t, on) => `<button class="chip${on ? " on" : ""}" data-a="${a}">${esc(t)}</button>`, big = (a, t, c = "") => `<button class="big ${c}" data-a="${a}">${esc(t)}</button>`, im = (k) => `<img data-k="${k}" alt="">`;
+const V = {
+  home() { const live = docs.filter((d) => !d.del), bin = docs.length - live.length, q = plain(find.trim()).toLowerCase(), s = q ? live.filter((d) => plain(d.name).toLowerCase().includes(q)) : live, cai = !(navigator.standalone || matchMedia("(display-mode: standalone)").matches);
+    return top_("<b>Scan Tài Liệu</b>", `Bản thử ${VER} · tài liệu chỉ nằm trên máy này`) + (live.length ? `<input class="tim" id="tim" placeholder="Tìm theo tên tài liệu" value="${esc(find)}">` : "") + `<div class="scroll">${cai ? `<div class="card"><div><b>Cài lên màn hình chính</b><span class="sub">Trong Safari: bấm nút Chia sẻ → Thêm vào MH chính, rồi mở app từ đó. Tài liệu scan ở Safari không tự chuyển sang app.</span></div></div>` : ""}${s.map((d) => `<div class="card" data-a="open:${d.id}">${im(d.pages[0].out)}<div><b>${esc(d.name)}</b><span class="sub">${d.pages.length} trang · ${day(d.at)}</span></div><button class="x" data-a="bin:${d.id}" aria-label="Bỏ vào thùng rác">✕</button></div>`).join("") || `<p class="trong">${live.length ? "Không có tài liệu nào tên như vậy." : "Chưa có tài liệu. Bấm Chụp để bắt đầu."}</p>`}</div><div class="chips">${chip("card", "Scan thẻ 2 mặt")}${chip("pro", pro ? "Pro ✓" : "Bản Pro", pro)}${bin ? chip("trash", `Thùng rác (${bin})`) : ""}</div><div class="row">${big("lib", "Lấy ảnh có sẵn", "nhe")}${big("shoot", "Chụp")}</div>`; },
+  crop() { const c = job1.card; return top_(`<b>${c ? (c.length ? "Mặt sau" : "Mặt trước") : "Chỉnh mép giấy"}</b>`, job1.found ? "Kéo 4 góc nếu chưa khớp" : "Chưa tìm thấy mép, bạn kéo 4 góc vào mép giấy", "dropshot") + `<div class="cat" id="cat"><canvas></canvas></div><div class="chips">${chip("turn", "Xoay")}${chip("full", "Lấy cả ảnh")}</div>` + big("accept", "Dùng ảnh này"); },
+  wait() { return ""; },
+  more() { return top_(`<b>Đã thêm trang ${cur.pages.length}</b>`, cur.name, "todoc") + `<div class="xem">${im(cur.pages[sel].out)}</div><div class="row">${big("todoc", "Xong", "nhe")}${big("again", "Chụp trang tiếp")}</div>`; },
+  flip() { return top_("<b>Đã có mặt trước</b>", "Lật thẻ lại rồi chụp mặt sau", "todoc") + `<div class="xem">${im(cur.pages[sel].out)}</div><div class="row">${big("todoc", "Chỉ 1 mặt", "nhe")}${big("again", "Chụp mặt sau")}</div>`; },
+  doc() { const p = cur.pages[sel], n = cur.pages.length; return top_(`<input id="ten" value="${esc(cur.name)}" enterkeyhint="done">`, `Trang ${sel + 1} / ${n} · chạm tên để đổi`, "home") + `<div class="xem">${im(p.out)}</div>${n > 1 ? `<div class="dai">${cur.pages.map((q, i) => `<button data-a="sel:${i}" class="${i === sel ? "on" : ""}">${im(q.out)}</button>`).join("")}</div>` : ""}<div class="chips">${MODES.filter(([m]) => !(p.parts && m === "xoabong")).map(([m, t]) => chip("mode:" + m, p.parts && m === "goc" ? "Màu" : t, p.mode === m)).join("")}</div><div class="chips">${n > 1 ? chip("all", "Lọc cả bộ") : ""}${p.parts ? (p.parts.length < 2 ? chip("back", "Thêm mặt sau") : "") : chip("flat", "Nắn thẳng", p.flat)}${chip("rot", "Xoay")}${chip("addcam", "Thêm trang")}${chip("addlib", "Thêm từ ảnh")}${sel > 0 ? chip("up", "‹ Lên trước") : ""}${sel < n - 1 ? chip("down", "Ra sau ›") : ""}${chip("del", "Xoá trang")}</div>` + big("exp", "Lưu và gửi"); },
+  exp() { return top_("<b>Lưu và gửi</b>", `${cur.name} · ${cur.pages.length} trang`, "todoc") + `<div class="scroll"><h3>Loại tệp</h3><div class="chips">${chip("k:pdf", "PDF", out.kind === "pdf")}${chip("k:jpg", "Ảnh JPG", out.kind === "jpg")}</div>${out.kind === "pdf" ? `<h3>Dung lượng</h3><div class="chips">${SIZES.map(([k, t]) => chip("kb:" + k, t, out.kb === k)).join("")}</div>` : ""}${pro ? "" : `<p class="note">Bản miễn phí có dòng "${STAMP}" ở cuối mỗi trang, không đè lên nội dung.</p><div class="chips">${chip("pro", "Bỏ dấu với Pro")}</div>`}<p class="note">Xuất Word và PDF tìm được chữ chưa có ở bản web thử này.</p></div>` + (ready ? `<p class="note" style="text-align:center;margin:0">Đã xong · ${esc(ready.note)}</p>` + big("send", "Gửi hoặc lưu vào Tệp") : big("make", "Tạo tệp")); },
+  pro() { return top_("<b>Bản Pro</b>", "Không cần đăng nhập", "backpro") + `<div class="scroll">${[["Không có dấu cuối trang", "PDF và ảnh gửi đi sạch hoàn toàn."], ["Xuất Word", "Có ở bản cài từ App Store sau này."], ["PDF tìm được chữ", "Có ở bản cài từ App Store sau này."]].map(([a, b]) => `<div class="card"><div><b>${a}</b><span class="sub">${b}</span></div></div>`).join("")}<p class="note">${pro ? "Bạn đang xem thử Pro." : "Trả một lần 49.000đ, dùng mãi."} Bản thử chưa thu tiền, nút dưới chỉ để xem hai bản khác nhau thế nào.</p></div>` + big("setpro", pro ? "Về bản miễn phí (thử)" : "Xem thử Pro"); },
+  trash() { const b = docs.filter((d) => d.del).sort((x, y) => y.del - x.del); return top_("<b>Thùng rác</b>", "Tự xoá hẳn sau 30 ngày", "home") + `<div class="scroll">${b.map((d) => `<div class="card">${im(d.pages[0].out)}<div><b>${esc(d.name)}</b><div class="chips">${chip("restore:" + d.id, "Lấy lại")}${chip("wipe:" + d.id, "Xoá hẳn")}</div></div></div>`).join("") || '<p class="trong">Thùng rác trống.</p>'}</div>`; },
+};
+let proBack = "home";
+function draw() {
+  if (view === "wait") return; $("#app").innerHTML = V[view]();
+  for (const i of document.querySelectorAll("img[data-k]")) url(i.dataset.k).then((u) => { i.src = u; }).catch(() => {});
+  if (view === "crop") cropper();
+  const t = $("#tim"); if (t) t.oninput = () => { find = t.value; const p = t.selectionStart; draw(); const n = $("#tim"); if (n) { n.focus(); n.setSelectionRange(p, p); } };
+  const n = $("#ten"); if (n) n.onchange = () => { const v = n.value.trim(); if (v && v !== cur.name) saveDoc({ ...cur, name: v }).catch((e) => ask("Chưa đổi được tên", e.message)); };
+}
+function cropper() {
+  const box = $("#cat"), cv = box.firstChild, g = cv.getContext("2d"), r = box.getBoundingClientRect(), dpr = Math.min(3, devicePixelRatio || 1); cv.width = r.width * dpr; cv.height = r.height * dpr; g.scale(dpr, dpr);
+  const src = job1.cv, pad = 22, s = Math.min((r.width - pad * 2) / src.width, (r.height - pad * 2) / src.height), w = src.width * s, h = src.height * s, x0 = (r.width - w) / 2, y0 = (r.height - h) / 2, P = (q) => [x0 + q[0] * w, y0 + q[1] * h]; let hold = -1;
+  const small = document.createElement("canvas"); small.width = Math.round(w * dpr); small.height = Math.round(h * dpr); small.getContext("2d").drawImage(src, 0, 0, small.width, small.height);
+  const show = () => {
+    g.clearRect(0, 0, r.width, r.height); g.drawImage(small, x0, y0, w, h); const q = job1.quad.map(P); g.beginPath(); g.rect(x0, y0, w, h); q.forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.closePath(); g.fillStyle = "#0007"; g.fill("evenodd");
+    g.beginPath(); q.forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.closePath(); g.strokeStyle = "#2dd4bf"; g.lineWidth = 2.5; g.stroke(); for (const p of q) { g.beginPath(); g.arc(p[0], p[1], 11, 0, 7); g.fillStyle = "#fffc"; g.fill(); g.stroke(); }
+    if (hold >= 0) { const p = job1.quad[hold], R = 55, cx = q[hold][0] < r.width / 2 ? r.width - R - 8 : R + 8, cy = R + 8, z = R / 2.6 / s; g.save(); g.beginPath(); g.arc(cx, cy, R, 0, 7); g.clip(); g.fillStyle = "#22302d"; g.fillRect(cx - R, cy - R, R * 2, R * 2); g.drawImage(src, p[0] * src.width - z, p[1] * src.height - z, z * 2, z * 2, cx - R, cy - R, R * 2, R * 2); g.restore(); g.beginPath(); g.arc(cx, cy, R, 0, 7); g.stroke(); g.lineWidth = 1.5; g.beginPath(); g.moveTo(cx - 9, cy); g.lineTo(cx + 9, cy); g.moveTo(cx, cy - 9); g.lineTo(cx, cy + 9); g.stroke(); } // kính lúp để đặt góc cho chính xác
+  };
+  let last; const pos = (e) => [e.clientX - r.left, e.clientY - r.top];
+  box.onpointerdown = (e) => { const p = pos(e); let b = 60; job1.quad.forEach((q, i) => { const a = P(q), d = Math.hypot(a[0] - p[0], a[1] - p[1]); if (d < b) { b = d; hold = i; } }); last = p; if (hold >= 0) box.setPointerCapture(e.pointerId); show(); };
+  box.onpointermove = (e) => { if (hold < 0) return; const p = pos(e), q = job1.quad[hold]; job1.quad[hold] = [Math.max(0, Math.min(1, q[0] + (p[0] - last[0]) / w)), Math.max(0, Math.min(1, q[1] + (p[1] - last[1]) / h))]; last = p; show(); };
+  box.onpointerup = box.onpointercancel = () => { hold = -1; show(); }; show();
+}
+const go = (v) => { view = v; draw(); }, byId = (id) => docs.find((d) => d.id === id);
+const A = {
+  home: () => { cur = null; go("home"); }, todoc: () => { job1 = null; ready = null; go("doc"); }, open: (id) => { cur = byId(id); sel = 0; go("doc"); },
+  shoot: () => startScan({}, false), lib: () => startScan({}, true), card: () => startScan({ card: [] }, false), addcam: () => startScan({ into: cur }, false), addlib: () => startScan({ into: cur }, true), back: () => startScan({ into: cur, at: sel, card: [...cur.pages[sel].parts] }, false), again: () => pick(false),
+  dropshot: async () => { if (!await ask("Bỏ ảnh này?", "Ảnh vừa chụp sẽ không được thêm.", "Không", "Bỏ ảnh")) return; if (job1.files.length) return nextShot(); const d = job1.into; job1 = null; if (d) { cur = d; sel = Math.min(sel, d.pages.length - 1); go("doc"); } else go("home"); },
+  turn: () => run("Đang xoay…", async () => { const c = paint(job1.cv, MAXSRC, 90); job1.cv.width = 1; job1.cv = c; job1.quad = [3, 0, 1, 2].map((i) => [1 - job1.quad[i][1], job1.quad[i][0]]); }), full: () => { job1.quad = [[0, 0], [1, 0], [1, 1], [0, 1]]; draw(); }, accept,
+  sel: (i) => { sel = +i; draw(); }, mode: (m) => { const p = cur.pages[sel]; if (p.mode !== m) change(m, p.rot, !!p.flat); }, flat: () => { const p = cur.pages[sel]; change(p.mode, p.rot, !p.flat); }, rot: () => { const p = cur.pages[sel]; change(p.mode, (p.rot + 90) % 360, !!p.flat); }, all: allSame,
+  up: () => swapPage(-1), down: () => swapPage(1),
+  del: async () => { if (cur.pages.length === 1) return A.bin(cur.id); if (!await ask("Xoá trang này?", `Trang ${sel + 1} sẽ bị xoá hẳn.`, "Không", "Xoá")) return; run("Đang xoá…", async () => { const p = cur.pages[sel]; await saveDoc({ ...cur, pages: cur.pages.filter((_, i) => i !== sel) }); sel = Math.max(0, sel - 1); await delImg(filesOf([p])); }); },
+  bin: async (id) => { const d = byId(id); if (await ask("Bỏ vào thùng rác?", `"${d.name}" giữ trong thùng rác 30 ngày, lấy lại được.`, "Không", "Bỏ vào")) run("", async () => { await saveDoc({ ...d, del: Date.now() }); cur = null; view = "home"; }); },
+  restore: (id) => run("", () => { const d = { ...byId(id) }; delete d.del; return saveDoc(d); }), wipe: async (id) => { const d = byId(id); if (await ask("Xoá hẳn tài liệu?", `"${d.name}" sẽ mất hẳn, không lấy lại được.`, "Không", "Xoá hẳn")) run("Đang xoá…", () => wipe(d)); }, trash: () => go("trash"),
+  exp: () => { ready = null; go("exp"); }, k: (k) => { out.kind = k; ready = null; draw(); }, kb: (k) => { out.kb = +k; ready = null; draw(); }, make: prepare, send,
+  pro: () => { proBack = view; go("pro"); }, backpro: () => { ready = null; go(proBack); }, setpro: () => { pro = !pro; localStorage.setItem("pro", pro ? "1" : "0"); ready = null; go(proBack); },
+};
+const swapPage = (k) => run("", async () => { const p = [...cur.pages]; p.splice(sel + k, 0, ...p.splice(sel, 1)); await saveDoc({ ...cur, pages: p }); sel += k; });
+const wipe = async (d) => { await tx("doc", "readwrite", (s) => s.delete(d.id)); docs = docs.filter((x) => x.id !== d.id); await delImg(filesOf(d.pages)); };
+$("#app").onclick = (e) => { const b = e.target.closest("[data-a]"); if (!b || running) return; const [a, v] = b.dataset.a.split(":"); A[a](v); };
+addEventListener("resize", () => { if (view === "crop" && !running) draw(); });
+(async () => {
+  try { docs = (await tx("doc", "readonly", (s) => s.getAll())).sort((a, b) => b.at - a.at); for (const d of docs.filter((d) => d.del && Date.now() - d.del > 30 * NGAY)) await wipe(d); } catch (e) { ask("Không mở được danh sách tài liệu", "Nếu đang dùng chế độ Riêng tư của Safari, bạn mở lại ở chế độ thường.\n" + (e && e.message || "")); }
+  draw(); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+})();
