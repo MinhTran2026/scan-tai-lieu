@@ -7,7 +7,7 @@ addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); inst = e; i
 addEventListener("appinstalled", () => { inst = null; if (docs && view === "home" && !running) draw(); });
 const moi = () => { const t = TRONG ? `Bạn đang mở link bên trong app khác. Bấm dấu ⋯ hoặc ⋮ ở góc màn hình, chọn mở bằng ${AND ? "Chrome" : "Safari"}, rồi cài từ đó.` : !AND ? "Trong Safari: bấm nút Chia sẻ → Thêm vào MH chính, rồi mở app từ đó. Tài liệu scan ở Safari không tự chuyển sang app." : inst ? "Mở nhanh như app, không cần tệp APK." : "Trong Chrome: bấm ⋮ ở góc trên → Cài đặt ứng dụng hoặc Thêm vào màn hình chính.";
   return `<div class="card"><div><b>${TRONG ? "Mở bằng trình duyệt để cài" : "Cài lên màn hình chính"}</b><span class="sub">${t}</span>${inst && !TRONG ? `<div class="chips" style="padding:8px 0 0">${chip("cai", "Cài đặt", true)}</div>` : ""}</div></div>`; };
-const VER = "0.3.9w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
+const VER = "0.3.10w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
 const MODES = [["xoabong", "Xoá bóng"], ["goc", "Ảnh gốc"], ["xam", "Xám"], ["dentrang", "Đen trắng"]], SIZES = [[0, "Rõ nhất"], [5120, "Dưới 5 MB"], [2048, "Dưới 2 MB"], [1024, "Dưới 1 MB"]];
 const LEVELS = [[3000, .75], [2600, .7], [2300, .66], [2000, .62], [1750, .58], [1500, .52], [1300, .46], [1100, .4], [900, .35]];
 const $ = (q) => document.querySelector(q), two = (n) => String(n).padStart(2, "0"), day = (t) => { const d = new Date(t); return `${two(d.getDate())}-${two(d.getMonth() + 1)}-${d.getFullYear()}`; };
@@ -29,7 +29,7 @@ const filesOf = (ps) => [...new Set(ps.flatMap((p) => [p.src, p.out, ...(p.parts
 // ---------- xử lý ảnh trong worker ----------
 let W, seq = 0; const wait = {};
 const job = (cmd, m, tr = []) => new Promise((ok, no) => {
-  if (!W) { W = new Worker("worker.js?v=9"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
+  if (!W) { W = new Worker("worker.js?v=10"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
   const id = ++seq; wait[id] = { ok, no }; W.postMessage({ id, cmd, m }, tr);
 });
 const load = (blob) => new Promise((ok, no) => { const u = URL.createObjectURL(blob), i = new Image(); i.onload = () => { ok(i); setTimeout(() => URL.revokeObjectURL(u), 3000); }; i.onerror = () => { URL.revokeObjectURL(u); no(new Error("Không đọc được ảnh này")); }; i.src = u; });
