@@ -148,7 +148,7 @@ const change = (mode, rot, flat) => run("Đang xử lý…", async () => { const
 const allSame = () => run("Đang xử lý…", async () => { const mode = cur.pages[sel].mode; for (let i = 0; i < cur.pages.length; i++) { const p = cur.pages[i]; if (p.mode === mode || p.parts && mode === "xoabong") continue; busy(`Đang xử lý trang ${i + 1}/${cur.pages.length}…`); const o = await putImg(await render(p.src, mode, p.rot, !!p.flat)); await saveDoc({ ...cur, pages: cur.pages.map((q, k) => k === i ? { ...q, out: o, mode, v: VER } : q) }); if (p.out !== p.src) await delImg([p.out]); } });
 
 // ---------- chữ ký: tách nét khỏi giấy, đổi nền, màu mực, độ đậm, cỡ ----------
-const NENKY = [["", "Trong suốt"], ["#ffffff", "Trắng"], ["anh", "Chọn ảnh…"], ["#fff6dc", "Kem"], ["#dcebfd", "Xanh nhạt"], ["#fde4e7", "Hồng nhạt"]], MUCKY = [[0, "Màu gốc"], [0x111111, "Đen"], [0x1434a4, "Xanh"], [0xc8102e, "Đỏ"]], NETKY = [[-1, "Mảnh"], [0, "Vừa"], [1, "Đậm"], [2, "Rất đậm"]];
+const NENKY = [["", "Chỉ lấy nét"], ["#ffffff", "Trắng"], ["anh", "Chọn ảnh…"], ["#fff6dc", "Kem"], ["#dcebfd", "Xanh nhạt"], ["#fde4e7", "Hồng nhạt"]], MUCKY = [[0, "Màu gốc"], [0x111111, "Đen"], [0x1434a4, "Xanh"], [0xc8102e, "Đỏ"]], NETKY = [[-1, "Mảnh"], [0, "Vừa"], [1, "Đậm"], [2, "Rất đậm"]];
 const kyCo = (z) => Math.max(.2, Math.min(4, z));
 const toPng = (r) => new Promise((ok, no) => { const c = r.buf ? document.createElement("canvas") : r; if (r.buf) { c.width = r.w; c.height = r.h; c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(r.buf), r.w, r.h), 0, 0); } c.toBlob((b) => { c.width = c.height = 1; b ? ok(b) : no(new Error("Không ghi được ảnh")); }, "image/png"); });
 /* đọc lỗi thì vẫn ở màn hình chỉnh khung, ảnh vừa chụp không mất */
@@ -178,7 +178,7 @@ const kyXuat = () => run("Đang tạo ảnh…", async () => {
   const c = document.createElement("canvas"); let png = !k.bg;
   if (png) { const s = Math.min(W * .7 / net.width, H * .7 / net.height) * Math.min(k.z, 2); c.width = Math.max(1, Math.round(net.width * s)); c.height = Math.max(1, Math.round(net.height * s)); const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(net, 0, 0, c.width, c.height); }
   else { c.width = W; c.height = H; kyKhung(c.getContext("2d"), W, H, k, net, nen); }
-  const cw = c.width, ch = c.height, b = png ? await toPng(c) : await toJpeg(c, .94); ready = [new File([b], ten + (png ? ".png" : ".jpg"), { type: b.type })]; ready.note = `${png ? "PNG nền trong suốt" : "JPG"} ${cw} × ${ch} · ${mb(b.size)}`;
+  const cw = c.width, ch = c.height, b = png ? await toPng(c) : await toJpeg(c, .94); ready = [new File([b], ten + (png ? ".png" : ".jpg"), { type: b.type })]; ready.note = `${png ? "Chỉ nét chữ ký, nền trong suốt" : "JPG"} ${cw} × ${ch} · ${mb(b.size)}`;
 });
 
 // ---------- PDF ----------
