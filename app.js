@@ -1,6 +1,6 @@
 // Scan Tài Liệu – bản web thử trên iPhone. Mọi xử lý nằm trên máy, không gửi ảnh đi đâu.
 "use strict";
-const VER = "0.3.6w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
+const VER = "0.3.7w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
 const MODES = [["xoabong", "Xoá bóng"], ["goc", "Ảnh gốc"], ["xam", "Xám"], ["dentrang", "Đen trắng"]], SIZES = [[0, "Rõ nhất"], [5120, "Dưới 5 MB"], [2048, "Dưới 2 MB"], [1024, "Dưới 1 MB"]];
 const LEVELS = [[3000, .75], [2600, .7], [2300, .66], [2000, .62], [1750, .58], [1500, .52], [1300, .46], [1100, .4], [900, .35]];
 const $ = (q) => document.querySelector(q), two = (n) => String(n).padStart(2, "0"), day = (t) => { const d = new Date(t); return `${two(d.getDate())}-${two(d.getMonth() + 1)}-${d.getFullYear()}`; };
@@ -22,7 +22,7 @@ const filesOf = (ps) => [...new Set(ps.flatMap((p) => [p.src, p.out, ...(p.parts
 // ---------- xử lý ảnh trong worker ----------
 let W, seq = 0; const wait = {};
 const job = (cmd, m, tr = []) => new Promise((ok, no) => {
-  if (!W) { W = new Worker("worker.js?v=6"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
+  if (!W) { W = new Worker("worker.js?v=7"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
   const id = ++seq; wait[id] = { ok, no }; W.postMessage({ id, cmd, m }, tr);
 });
 const load = (blob) => new Promise((ok, no) => { const u = URL.createObjectURL(blob), i = new Image(); i.onload = () => { ok(i); setTimeout(() => URL.revokeObjectURL(u), 3000); }; i.onerror = () => { URL.revokeObjectURL(u); no(new Error("Không đọc được ảnh này")); }; i.src = u; });
@@ -98,13 +98,17 @@ const NET = .42;
 document.addEventListener("visibilitychange", () => { if (document.hidden) { if (cam && view === "cam") closeCam(); } else if (view === "cam" && !cam && !camErr) openCam(); });
 
 for (const q of ["#chup", "#chon"]) $(q).onchange = (e) => { const f = [...e.target.files]; if (!f.length || !job1) return; job1.files.push(...f); nextShot(); };
+/* ảnh không mở được thì bỏ qua ảnh đó, làm tiếp ảnh sau; hết ảnh thì về tài liệu, không kẹt ở màn hình cũ */
 const nextShot = () => run("Đang tìm mép giấy…", async () => {
-  const f = job1.files.shift(); if (!f) return; job1.cv = paint(await load(f), MAXSRC); job1.live = job1.shake = false; await seek(); view = "crop";
+  let c = null, bad = 0; while (!c && job1.files.length) { try { c = paint(await load(job1.files.shift()), MAXSRC); } catch (e) { bad++; } }
+  if (!c) { leave(); throw new Error("Không đọc được ảnh này"); }
+  if (bad) { busy(""); await ask("Bỏ qua " + bad + " ảnh", "Máy không mở được ảnh đó, app làm tiếp các ảnh còn lại."); busy("Đang tìm mép giấy…"); }
+  job1.cv = c; job1.live = job1.shake = false; await seek(); view = "crop";
 });
 async function seek() { const s = data(paint(job1.cv, 400)), r = await job("tim", { ...s, card: !!job1.card }, [s.buf]); job1.found = !!r.quad; job1.quad = r.quad || [[.02, .02], [.98, .02], [.98, .98], [.02, .98]]; }
 const accept = () => run("Đang cắt và làm rõ…", async () => {
-  const j = job1, c = j.cv, d = c.getContext("2d").getImageData(0, 0, c.width, c.height), w = await job("cat", { buf: d.data.buffer, w: c.width, h: c.height, quad: j.quad, max: MAX }, [d.data.buffer]); c.width = c.height = 1;
-  const src = await putImg(await jpegOf(w, .92)), at = Date.now(), name = (k) => { const t = new Date(at); return `${k} ${day(at)} ${two(t.getHours())}h${two(t.getMinutes())}`; };
+  const j = job1, c = j.cv, d = c.getContext("2d").getImageData(0, 0, c.width, c.height), w = await job("cat", { buf: d.data.buffer, w: c.width, h: c.height, quad: j.quad, max: MAX }, [d.data.buffer]);
+  const src = await putImg(await jpegOf(w, .92)); c.width = c.height = 1; const at = Date.now(), name = (k) => { const t = new Date(at); return `${k} ${day(at)} ${two(t.getHours())}h${two(t.getMinutes())}`; };
   if (j.card) {
     j.card.push(src); let doc = j.into, old = null;
     const first = { src, out: src, mode: "goc", rot: 0, parts: [...j.card] };
