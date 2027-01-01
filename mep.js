@@ -57,6 +57,26 @@
       }
       return hit / m * .6 + diff / m * .4;
     }
+    /** giấy đặt chồng lên tờ khác màu: cạnh nào còn dính viền khác màu thì co vào mép trong */
+    function tighten(q) {
+      q = q.map((p) => [...p]); const md = (v) => v.sort((a, b) => a - b)[v.length * .7 | 0], far = (a, b) => Math.max(...a.map((v, c) => Math.abs(v - b[c])));
+      const bil = (u, v) => [0, 1].map((c) => (q[0][c] * (1 - u) + q[1][c] * u) * (1 - v) + (q[3][c] * (1 - u) + q[2][c] * u) * v);
+      const tone = (pts) => { const T = [[], [], []]; for (const p of pts) { const i = px(p[0], p[1]); if (i >= 0) for (let c = 0; c < 3; c++) T[c].push(ch[c][i]); } if (!T[0].length) return null; const m = T.map(md), s = (m[0] + m[1] + m[2]) / 3 + 1; return m.map((v) => v / s * 150); }; // chỉ so sắc màu, bóng và chữ không làm lệch
+      for (let e = 0; e < 4; e++) {
+        const hor = e % 2 === 0, a = q[e], b = q[(e + 1) % 4], a2 = q[(e + 3) % 4], b2 = q[(e + 2) % 4], S1 = line(a, a2), S2 = line(b, b2), dep = Math.min(Math.hypot(a[0] - a2[0], a[1] - a2[1]), Math.hypot(b[0] - b2[0], b[1] - b2[1])); let pick = null;
+        for (const L of hor ? H : V) {
+          if (L.edge) continue; const A = cross(L, S1), B = cross(L, S2); if (!A || !B) continue; const da = ((A[0] - a[0]) * (a2[0] - a[0]) + (A[1] - a[1]) * (a2[1] - a[1])) / Math.hypot(a2[0] - a[0], a2[1] - a[1]), db = ((B[0] - b[0]) * (b2[0] - b[0]) + (B[1] - b[1]) * (b2[1] - b[1])) / Math.hypot(b2[0] - b[0], b2[1] - b[1]);
+          if (Math.min(da, db) < -2 || Math.max(da, db) < 4 || Math.max(da, db) > dep * .13) continue;
+          const d = [[0, 1], [-1, 0], [0, -1], [1, 0]][e], v = side(A, B, d[0], d[1]); if (v < .6) continue;
+          const st = [], inn = [], deep = []; for (let k = 3; k < 38; k++) { const t = k / 40, o = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], m = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t], g = Math.hypot(m[0] - o[0], m[1] - o[1]); if (g >= 4) for (const z of [.35, .5, .65]) st.push([o[0] + (m[0] - o[0]) * z, o[1] + (m[1] - o[1]) * z]); inn.push([m[0] + d[0] * 5, m[1] + d[1] * 5]); for (const z of [.18, .24, .3]) deep.push(e === 0 ? bil(t, z) : e === 2 ? bil(t, 1 - z) : e === 1 ? bil(1 - z, t) : bil(z, t)); }
+          const cs = st.length > 20 && tone(st), ci = tone(inn), cd = tone(deep); if (!cs || !ci || !cd) continue;
+          const x = far(cs, cd); if (x < 14 || far(ci, cd) > x * .5) continue; if (!pick || v > pick.v) pick = { v, A, B };
+        }
+        if (pick) { q[e] = pick.A; q[(e + 1) % 4] = pick.B; }
+      }
+      return q;
+    }
+    function line(p, t) { const a = p[1] - t[1], b = t[0] - p[0]; return { a, b, c: -(a * p[0] + b * p[1]) }; }
     function px(x, y) { x = Math.round(x); y = Math.round(y); return x < 0 || y < 0 || x >= w || y >= h ? -1 : y * w + x; }
     // ngoài khung cùng màu với trong khung thì đó là khung bảng trên tờ giấy lấp kín ảnh, không phải mép giấy
     all.sort((a, b) => b.score - a.score); const best = all.slice(0, 60).find((c) => card || differ(c.quad)); if (!best) return { quad: null, score: top };
@@ -69,7 +89,7 @@
       let n = 0, m = 0; for (let y = 3; y < h - 3; y += 2) for (let x = 3; x < w - 3; x += 2) { let o = 0; for (let e = 0; e < 4; e++) { const a = q[e], b = q[(e + 1) % 4], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / L < -7) o = 1; } if (o) { n++; if (mag[y * w + x] > 45) m++; } }
       return m > n * .012;
     }
-    return { quad: best.quad.map((p) => [clamp(p[0] / w), clamp(p[1] / h)]), score: best.score };
+    const Q = card || weak ? best.quad : tighten(best.quad); return { quad: Q.map((p) => [clamp(p[0] / w), clamp(p[1] / h)]), score: best.score };
   }
   const clamp = (v) => Math.max(0, Math.min(1, v));
   const at = (L, v, hor) => hor ? (-L.c - L.a * v) / L.b : (-L.c - L.b * v) / L.a;
