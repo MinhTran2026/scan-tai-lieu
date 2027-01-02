@@ -7,7 +7,7 @@ addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); inst = e; i
 addEventListener("appinstalled", () => { inst = null; if (docs && view === "home" && !running) draw(); });
 const moi = () => { const t = TRONG ? `Bạn đang mở link bên trong app khác. Bấm dấu ⋯ hoặc ⋮ ở góc màn hình, chọn mở bằng ${AND ? "Chrome" : "Safari"}, rồi cài từ đó.` : !AND ? "Trong Safari: bấm nút Chia sẻ → Thêm vào MH chính, rồi mở app từ đó. Tài liệu scan ở Safari không tự chuyển sang app." : inst ? "Mở nhanh như app, không cần tệp APK." : "Trong Chrome: bấm ⋮ ở góc trên → Cài đặt ứng dụng hoặc Thêm vào màn hình chính.";
   return `<div class="card"><div><b>${TRONG ? "Mở bằng trình duyệt để cài" : "Cài lên màn hình chính"}</b><span class="sub">${t}</span>${inst && !TRONG ? `<div class="chips" style="padding:8px 0 0">${chip("cai", "Cài đặt", true)}</div>` : ""}</div></div>`; };
-const VER = "0.6.3w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
+const VER = "0.6.4w", STAMP = "Tạo bằng app Scan Tài Liệu", MAXSRC = 3600, MAX = 3000, NGAY = 86400000;
 /* chỉ ở bản thử: cuối trang ghi thêm bản quét, bản xuất, loại máy, giờ xuất để dò lỗi. Bỏ khi phát hành */
 const THU = true;
 let may = (() => { const u = navigator.userAgent, a = /Android ([\d.]+); ([^;)]+)/.exec(u), i = /Version\/([\d.]+)/.exec(u) || /OS (\d+[_\d]*) like Mac/.exec(u); return a ? "Android " + a[1] + (a[2].trim() === "K" ? "" : " " + a[2].replace(/ Build.*/, "").trim()) : /iPhone|iPad|Macintosh/.test(u) ? ((/iPad/.test(u) || /Macintosh/.test(u) && navigator.maxTouchPoints > 1) && Math.min(screen.width, screen.height) >= 600 ? "iPad" : /iPhone|iPad/.test(u) || navigator.maxTouchPoints > 1 ? "iPhone" : "Mac") + (i ? " " + i[1].replace(/_/g, ".") : "") : AND ? "Android" : "máy tính"; })();
@@ -39,7 +39,7 @@ const filesOf = (ps) => [...new Set(ps.flatMap((p) => [p.src, p.out, p.nen, ...(
 // ---------- xử lý ảnh trong worker ----------
 let W, seq = 0; const wait = {};
 const job = (cmd, m, tr = []) => new Promise((ok, no) => {
-  if (!W) { W = new Worker("worker.js?v=28"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
+  if (!W) { W = new Worker("worker.js?v=29"); W.onmessage = (e) => { const p = wait[e.data.id]; delete wait[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; W.onerror = (e) => { W = null; for (const k in wait) { wait[k].no(new Error("Máy hết bộ nhớ hoặc không chạy được bộ lọc: " + (e.message || ""))); delete wait[k]; } }; }
   const id = ++seq; wait[id] = { ok, no }; W.postMessage({ id, cmd, m }, tr);
 });
 const load = (blob) => new Promise((ok, no) => { const u = URL.createObjectURL(blob), i = new Image(); i.onload = () => { ok(i); setTimeout(() => URL.revokeObjectURL(u), 3000); }; i.onerror = () => { URL.revokeObjectURL(u); no(new Error("Không đọc được ảnh này")); }; i.src = u; });
@@ -225,21 +225,23 @@ async function pdf(imgs, stamp) {
 let D = null, dseq = 0; const dcho = {};
 const tatDoc = (e) => { if (D) D.terminate(); D = null; for (const k in dcho) { dcho[k].no(e || new Error("Đã dừng")); delete dcho[k]; } };
 const viec = (cmd, m = {}, tr = [], noi = () => {}) => new Promise((ok, no) => {
-  if (!D) { D = new Worker("doc.js?v=28"); D.onmessage = (e) => { const p = dcho[e.data.id]; if (!p) return; if (e.data.tien !== undefined) return p.noi(e.data.tien); delete dcho[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; D.onerror = (e) => tatDoc(new Error("Máy hết bộ nhớ hoặc không chạy được bộ đọc chữ. Bạn đóng bớt ứng dụng khác rồi thử lại. " + (e.message || ""))); }
+  if (!D) { D = new Worker("doc.js?v=29"); D.onmessage = (e) => { const p = dcho[e.data.id]; if (!p) return; if (e.data.tien !== undefined) return p.noi(e.data.tien); delete dcho[e.data.id]; e.data.err ? p.no(new Error(e.data.err)) : p.ok(e.data.r); }; D.onerror = (e) => tatDoc(new Error("Máy hết bộ nhớ hoặc không chạy được bộ đọc chữ. Bạn đóng bớt ứng dụng khác rồi thử lại. " + (e.message || ""))); }
   const id = ++dseq; dcho[id] = { ok, no, noi }; D.postMessage({ id, cmd, m }, tr);
 });
-const daDoc = new Map(); // chữ của các trang đã đọc, để đổi tuỳ chọn rồi xuất lại không phải đọc lần nữa
+let daTai = false; const daDoc = new Map(); // chữ của các trang đã đọc, để đổi tuỳ chọn rồi xuất lại không phải đọc lần nữa
+/** tắt phần lọc ảnh để trả bộ nhớ các trang cũ (iPhone rất ít bộ nhớ); lần lọc sau tự mở lại */
+const tatLoc = () => { if (W && !Object.keys(wait).length) { W.terminate(); W = null; } };
 async function docTrang(p, i, n) {
   const k = [p.src, p.rot, !!p.flat].join("|"); if (daDoc.has(k)) return daDoc.get(k); const ten = `Đang đọc chữ trang ${i + 1}/${n}…`; busy(ten);
-  const m = data(paint(await load(await getImg(p.src)), MAX, p.rot)), g = p.flat ? await job("loc", { ...m, mode: "goc", flat: true }, [m.buf]) : m;
-  const r = await viec("doc", { buf: g.buf, w: g.w, h: g.h }, [g.buf], (t) => busy(typeof t === "string" ? t : t < 100 ? `${ten} ${t}%` : `Trang ${i + 1}: bỏ con dấu rồi đọc lại… ${t - 100}%`)); daDoc.set(k, r.tep); return r.tep;
+  const m = data(paint(await load(await getImg(p.src)), MAX, p.rot)), g = p.flat ? await job("loc", { ...m, mode: "goc", flat: true }, [m.buf]) : m; tatLoc(); tatDoc(); // mỗi trang một bộ đọc mới: nhiều trang không cộng dồn bộ nhớ
+  const r = await viec("doc", { buf: g.buf, w: g.w, h: g.h }, [g.buf], (t) => typeof t === "string" ? daTai || busy(t) : (daTai = true, 0) || busy(t < 100 ? `${ten} ${t}%` : `Trang ${i + 1}: bỏ con dấu rồi đọc lại… ${t - 100}%`)); daDoc.set(k, r.tep); return r.tep;
 }
 async function word() {
   const P = cur.pages, n = P.length, tep = [], mo = [], tay = []; let khoa = null; try { khoa = await navigator.wakeLock.request("screen"); } catch {} // giữ màn hình sáng khi đọc nhiều trang
   try {
     for (let i = 0; i < n; i++) { if (P[i].parts) { tep.push(""); continue; } const t = await docTrang(P[i], i, n), [, , w, d] = t.split("\n")[0].split("\t").map(Number); tep.push(w > 0 && d * 2 > w ? "" : t); if (w < 12) tay.push(i + 1); else if (w >= 20 && d > w * .18) (d * 2 > w ? tay : mo).push(i + 1); }
     if (mo.length || tay.length) { const go = await ask(mo.length ? "Ảnh bị mờ, chữ dễ sai" : "Trang này vào Word dạng hình", [mo.length ? `Trang ${mo.join(", ")} chụp chưa nét nên máy đọc sai nhiều chữ. Bạn nên chụp lại: giữ yên máy, đủ sáng.` : "", tay.length ? `Trang ${tay.join(", ")} là chữ viết tay, rất ít chữ hoặc chụp quá mờ. Máy chưa đọc được nên sẽ đưa nguyên hình trang vào Word, không sửa chữ được.` : ""].filter(Boolean).join(" "), mo.length ? "Để chụp lại" : "Thôi", "Xuất Word"); if (!go) return null; }
-    busy("Đang tạo Word…"); await viec("moi");
+    busy("Đang tạo Word…"); tatDoc(); tatLoc(); await viec("moi"); // dựng Word không cần mô hình: mở lại bản nhẹ
     for (let i = 0; i < n; i++) {
       const p = P[i]; busy(`Đang tạo Word, trang ${i + 1}/${n}…`); let m;
       if (tep[i] && p.mode === "goc") { m = data(paint(await load(await getImg(p.src)), MAX, p.rot)); m = await job("loc", { ...m, mode: "xoabong", flat: !!p.flat }, [m.buf]); } else m = data(paint(await load(await getImg(p.out)), MAX));
