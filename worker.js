@@ -1,4 +1,4 @@
-importScripts("loc.js?v=22", "mep.js?v=22");
+importScripts("loc.js?v=23", "mep.js?v=23");
 const L = self, LOC = self.loc, swap = (p) => { const o = new Int32Array(p.length); for (let i = 0; i < p.length; i++) { const v = p[i]; o[i] = (v & 0xff00ff00) | (v & 255) << 16 | v >>> 16 & 255; } return o; };
 const F = { 
   tim: (m) => Mep.detect(new Uint8ClampedArray(m.buf), m.w, m.h, m.card),
